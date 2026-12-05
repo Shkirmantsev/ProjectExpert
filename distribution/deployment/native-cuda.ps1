@@ -32,9 +32,10 @@ if ($Action -eq 'inspect') {
     $installed = Join-Path $PSScriptRoot 'accelerator/native-cuda'
     New-Item -ItemType Directory -Path $installed -Force | Out-Null
     Assert-NativeAssetDirectory $installed
-    Invoke-AssetDocker run --rm --network none --entrypoint python -v "${Source}:/native:ro" -v "${installed}:/installed" $image `
+    $cache = Get-NativeCudaCache
+    Invoke-AssetDocker run --rm --network none --entrypoint python -v "${Source}:/native:ro" -v "${cache}:/installed" $image `
         -m pi_platform.deployment.native_runtime_assets --source /native --destination /installed `
-        --manifest-sha256 $ManifestSha256 --primary-manifest-sha256 $primary --mode operator-local
+        --manifest-sha256 $ManifestSha256 --primary-manifest-sha256 $primary --mode operator-local --short-directory
     $state = Join-Path $installed 'selected.json'
     $stage = Join-Path $installed ([IO.Path]::GetRandomFileName())
     try {

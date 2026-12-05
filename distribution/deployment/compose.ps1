@@ -76,6 +76,24 @@ function Resolve-PlanWithMeasurements($Plan, $Measurements) {
     }
 }
 
+function Use-AcceleratorPlan($Plan) {
+    $env:PI_ACCELERATOR = $Plan.backend
+    $env:PI_GPU_DEVICE = $Plan.device
+    $env:PI_FIT_TARGET = "$($Plan.fit_target_mib)"
+    $env:PI_EMBEDDING_DEVICE = $Plan.backend
+    if ($Plan.transport -eq 'external-windows') {
+        return Get-ExternalLlamaFiles $Plan
+    }
+    if ($Plan.backend -eq 'cpu') {
+        return @('-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
+    }
+    if ($Plan.transport -eq 'container') {
+        return @('-f','compose.accelerator.yaml','-f','compose.cuda.yaml')
+    }
+    $env:PI_NATIVE_LLAMA_ENDPOINT = $Plan.endpoint
+    return @('-f','compose.windows-gpu.yaml')
+}
+
 function Get-ExternalLlamaFiles($Plan) {
     $env:PI_NATIVE_LLAMA_ENDPOINT = $Plan.endpoint
     $env:PI_ACCELERATOR = 'auto'
@@ -161,6 +179,7 @@ function Test-ExternalLlamaRoute {
     return $external
 }
 
+$candidatePath = $null
 Push-Location $PSScriptRoot
 try {
     $env:PI_LLAMA_PORT = Get-WorkspaceValue 'PI_LLAMA_PORT'
@@ -212,7 +231,7 @@ try {
         $files += @(Get-ExternalLlamaFiles $external)
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed to start with the existing llama-server.' }
-        $external | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $planPath -Encoding UTF8
+        Write-NativeRuntimeJson $planPath $external
         Write-Output 'Connected to the existing llama-server. Its lifecycle is owned by its operator.'
         exit 0
     }
@@ -249,56 +268,55 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed' }
         exit 0
     }
-    if (Test-Path -LiteralPath $planPath) { Remove-Item -LiteralPath $planPath -Force }
-    $containerEvidence = Join-Path $PSScriptRoot 'accelerator/container-probe.json'
+    $cache = Split-Path -Parent $planPath
+    $previousNative = Get-OwnedNativeRuntime $cache
+    $running = Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml ps --status running -q production 2>$null
+    $canCalibrate = $LASTEXITCODE -eq 0 -and -not $running
+    $previousPlan = $null
+    if ($running -and (Test-Path -LiteralPath $planPath)) {
+        $previousPlan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
+    }
+    $containerEvidence = Join-Path $cache 'container-probe.json'
     if (Test-Path -LiteralPath $containerEvidence) { Remove-Item -LiteralPath $containerEvidence }
-    $containerPlan = Get-ContainerCudaPlan $backend
-    if ($requestedBackend -eq 'cpu') {
-        # Explicit CPU never copies the multi-GB primary pack onto the host or
-        # probes native GPUs. The existing mandatory asset-seed serves models.
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $planPath) | Out-Null
-        @{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container'} | ConvertTo-Json | Set-Content -LiteralPath $planPath -Encoding UTF8
+    $reusePrevious = $requestedBackend -eq 'auto' -and $previousPlan -and
+        (-not $env:PI_GPU_DEVICE -or $env:PI_GPU_DEVICE -eq $previousPlan.device)
+    $containerPlan = $null
+    if (-not $reusePrevious) { $containerPlan = Get-ContainerCudaPlan $backend }
+    $plan = $null
+    if ($reusePrevious) {
+        $plan = $previousPlan
+        Write-Output 'Reusing the active embedding plan while production is running.'
+    } elseif ($requestedBackend -eq 'cpu') {
+        # Explicit CPU never copies the primary pack to the host or probes native GPUs.
+        $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container'}
     } elseif ($containerPlan) {
-        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'accelerator/runtime.pid')) {
-            & (Join-Path $PSScriptRoot 'stop.ps1') -KeepWorkspaceSupervisor
-        }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $planPath) | Out-Null
-        $containerPlan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+        $plan = $containerPlan
         Write-Output 'Selected CUDA transport: container runtime with the existing host NVIDIA driver'
     } elseif ($sidecarAuth -eq 'none') {
         if ($requestedBackend -ne 'auto') {
             throw 'Tokenless inference requires the private managed sidecar. No container GPU validated for the requested backend.'
         }
-        $backend = 'cpu'
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $planPath) | Out-Null
-        @{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container'} | ConvertTo-Json | Set-Content -LiteralPath $planPath -Encoding UTF8
+        $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container'}
         Write-Output 'Using the private CPU sidecar for tokenless inference.'
     } else {
-        # Native fallback is needed only when managed GPU passthrough is absent.
+        $candidatePath = Join-Path $cache ([IO.Path]::GetRandomFileName())
         try {
-            & (Join-Path $PSScriptRoot 'setup-windows-accelerator.ps1') -Backend $backend -Model 'gemma' -Port ([int]$env:PI_LLAMA_PORT)
+            & (Join-Path $PSScriptRoot 'setup-windows-accelerator.ps1') -Backend $backend -Model 'gemma' -Port ([int]$env:PI_LLAMA_PORT) -PlanPath $candidatePath
+            $plan = Get-Content -LiteralPath $candidatePath -Raw | ConvertFrom-Json
         } catch {
+            if ($running) { throw }
             Write-Warning "Native GPU setup failed; using the CPU sidecar. $_"
             $nativeFailure = [string]$_
             $failureCode = 'native_setup_failed'
             if ($nativeFailure -match '([a-z_]+):') { $failureCode = $Matches[1] }
-            # Asset/probe rejection never tears down a healthy application or
-            # an unrelated pre-existing native endpoint.
-            $fallback = @{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
-                requestedBackend=$requestedBackend;selectedBackend='cpu';schemaVersion=2;
+            $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
                 rejections=@(@{backend=$requestedBackend;reason_code=$failureCode})}
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $planPath) | Out-Null
-            $fallback | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
         }
     }
-    $plan = $null
-    if (Test-Path -LiteralPath $planPath) {
-        $plan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
-    }
     if ($strictAccelerator -and $requestedBackend -in @('cuda','vulkan') -and (-not $plan -or $plan.backend -ne $requestedBackend)) {
-        throw "accelerator_strict_unavailable: requested $requestedBackend unavailable; production/indexing was not started; inspect accelerator/probes.json and plan.json"
+        throw "accelerator_strict_unavailable: requested $requestedBackend unavailable; production/indexing was not started; inspect accelerator/probes.json and container-probe.json"
     }
-    if ($backend -eq 'auto' -and $plan -and $plan.backend -ne 'cpu') {
+    if ($backend -eq 'auto' -and $plan.backend -ne 'cpu' -and $canCalibrate) {
         # The GPU works. Measure it against the CPU baseline: a GPU that is
         # not measurably faster is not worth its complexity.
         if ($plan.transport -eq 'container') {
@@ -317,17 +335,16 @@ try {
             if (-not $decision -or -not $decision.ok -or $decision.backend -eq 'cpu') {
                 Write-Output "The $($plan.backend) profile is not faster than the CPU baseline; using the CPU profile."
                 Write-Output "Rejected inference candidates: $($plan.backend) (not faster than the cpu baseline)"
-                & (Join-Path $PSScriptRoot 'stop.ps1') -KeepWorkspaceSupervisor
-                $plan = [pscustomobject]@{ ok = $true; backend = 'cpu'; device = $null; fit_target_mib = 192 }
-                $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+                $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
+                    measurements=$measurements; rejections=@($plan.rejections | Where-Object { $_ }) + @(@{backend=$plan.backend;reason_code='not_faster_than_cpu'})}
             } else {
+                $plan | Add-Member -NotePropertyName measurements -NotePropertyValue $measurements -Force
                 Write-Output "Measured median latency: $($plan.backend)=$gpuMedian, cpu=$cpuMedian"
             }
         } else {
             Write-Warning 'Could not measure both GPU and CPU; using the CPU profile.'
-            & (Join-Path $PSScriptRoot 'stop.ps1') -KeepWorkspaceSupervisor
-            $plan = [pscustomobject]@{ ok = $true; backend = 'cpu'; device = $null; fit_target_mib = 192 }
-            $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+            $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
+                measurements=@{cpu=$cpuMedian;gpu=$gpuMedian}; rejections=@($plan.rejections | Where-Object { $_ }) + @(@{backend=$plan.backend;reason_code='calibration_unavailable'})}
         }
     }
     if ($plan) {
@@ -339,58 +356,48 @@ try {
         if (Test-Path -LiteralPath $containerProbe) {
             $plan | Add-Member -NotePropertyName containerRejection -NotePropertyValue (Get-Content -LiteralPath $containerProbe -Raw | ConvertFrom-Json) -Force
         }
-        $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
     }
-    if ($plan -and $plan.backend -eq 'cpu') {
-        # No native GPU service: the managed CPU sidecar container serves the
-        # pinned runtime with GPU devices disabled.
-        $env:PI_ACCELERATOR = 'cpu'
-        $env:PI_GPU_DEVICE = 'none'
-        $env:PI_FIT_TARGET = "$($plan.fit_target_mib)"
-        $env:PI_EMBEDDING_DEVICE = 'cpu'
-        $files += @('-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
-    } elseif ($plan) {
-        $env:PI_ACCELERATOR = $plan.backend
-        $env:PI_GPU_DEVICE = $plan.device
-        $env:PI_FIT_TARGET = "$($plan.fit_target_mib)"
-        $env:PI_EMBEDDING_DEVICE = $plan.backend
-        if ($plan.transport -eq 'container') {
-            $files += @('-f','compose.accelerator.yaml','-f','compose.cuda.yaml')
-        } else {
-            $env:PI_NATIVE_LLAMA_ENDPOINT = $plan.endpoint
-            $files += @('-f','compose.windows-gpu.yaml')
-        }
-    } else {
-        # The plan could not be produced: fall back to the CPU sidecar.
-        $env:PI_ACCELERATOR = 'cpu'
-        $env:PI_GPU_DEVICE = 'none'
-        $env:PI_FIT_TARGET = '192'
-        $env:PI_EMBEDDING_DEVICE = 'cpu'
-        $files += @('-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
-    }
+    $files += @(Use-AcceleratorPlan $plan)
     $startupFailed = $false
     try {
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         $startupFailed = ($LASTEXITCODE -ne 0)
     } catch {
-        if (-not $plan -or $plan.transport -ne 'container') { throw }
         $startupFailed = $true
     }
-    if ($startupFailed -and $plan -and $plan.transport -eq 'container') {
+    if ($startupFailed -and $previousPlan) {
+        Write-Warning 'Replacement startup failed. Reapplying the last active embedding plan.'
+        $restoreFiles = @('-f', 'compose.yaml') + @(Use-AcceleratorPlan $previousPlan)
+        Invoke-WorkspaceCompose --env-file deployment.env @restoreFiles @composeArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Replacement failed and the previous embedding plan could not be reapplied' }
+        throw 'Replacement startup failed. The previous embedding plan was reapplied.'
+    }
+    if ($startupFailed -and $plan.backend -eq 'cuda' -and $plan.transport -eq 'container' -and -not $running) {
         if ($strictAccelerator) { throw 'accelerator_strict_unavailable: container CUDA startup failed; CPU fallback disabled' }
         Write-Warning 'Container CUDA startup failed; retrying the CPU profile with the same verified model cache.'
         $env:PI_ACCELERATOR = 'cpu'
         $env:PI_EMBEDDING_DEVICE = 'cpu'
         $env:PI_GPU_DEVICE = 'none'
         $env:PI_FIT_TARGET = '192'
-        $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192}
-        $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $planPath -Encoding UTF8
+        $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
+            schemaVersion=2;requestedBackend=$requestedBackend;selectedBackend='cpu';
+            rejections=@(@{backend='cuda';reason_code='container_start_failed'})}
         $files = @('-f','compose.yaml','-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         $startupFailed = ($LASTEXITCODE -ne 0)
     }
     if ($startupFailed) { throw 'Docker Compose failed' }
+    Write-NativeRuntimeJson $planPath $plan
+    $activated = $true
+    if ($plan.transport -eq 'container') { Stop-OwnedNativeRuntime $cache }
 } finally {
+    if ($candidatePath) {
+        if (Test-Path -LiteralPath $candidatePath) { Remove-Item -LiteralPath $candidatePath -Force }
+        if (-not $activated -and -not $previousNative) {
+            try { Stop-OwnedNativeRuntime $cache }
+            catch { Write-Warning 'Candidate runtime could not be retired. Inspect the accelerator identity before retrying.' }
+        }
+    }
     foreach ($item in Get-ChildItem Env:) {
         if (-not $savedEnvironment.ContainsKey($item.Name)) { [Environment]::SetEnvironmentVariable($item.Name, $null, 'Process') }
     }

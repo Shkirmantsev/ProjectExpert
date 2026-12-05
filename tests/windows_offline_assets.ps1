@@ -58,9 +58,18 @@ try {
     if (($global:offlineCalls -join "`n") -match 'inference plan') {
         throw 'Invalid assets reached runtime planning'
     }
+    $failed = $false
+    try { & (Join-Path $temp 'setup-windows-accelerator.ps1') -Backend cpu -RepairAssets }
+    catch { $failed = $_.Exception.Message -match 'Offline asset verification failed' }
+    $published = Join-Path $packRoot ('2' * 24)
+    if (-not $failed -or -not (Test-Path -LiteralPath $published -PathType Container)) {
+        throw 'Failed repair did not preserve the current pack'
+    }
     $global:rejectPack = $false
     & (Join-Path $temp 'setup-windows-accelerator.ps1') -Backend cpu -RepairAssets
-    if (-not @(Get-ChildItem $packRoot -Directory -Force | Where-Object { $_.Name -like '.previous-*' }).Count) { throw 'Explicit repair did not preserve previous pack' }
+    if (@(Get-ChildItem $packRoot -Directory -Force | Where-Object { $_.Name -like '.previous-*' }).Count) {
+        throw 'Successful repair leaked the superseded asset pack'
+    }
     Write-Output 'PASS: native Windows OCI extraction, verification ordering and fail-closed setup'
 } finally {
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }

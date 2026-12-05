@@ -224,16 +224,16 @@ def inspect_archives(archives, destination, primary_digest):
     return destination
 
 
-def install(source, destination, digest, primary_digest, *, mode='operator-local'):
+def install(source, destination, digest, primary_digest, *, mode='operator-local', short_directory=False):
     source, destination = Path(source), Path(destination)
     manifest = verify_native_runtime_pack(source, digest, primary_digest, mode=mode)
     if destination.is_symlink(): raise AssetPackError('Linked native install directory')
     destination.mkdir(parents=True, exist_ok=True)
-    final = destination / digest
+    final = destination / (digest[:24] if short_directory else digest)
     if final.exists() or final.is_symlink():
         verify_native_runtime_pack(final, digest, primary_digest, mode=mode)
         return final
-    staging = Path(tempfile.mkdtemp(prefix='.native-install-', dir=destination))
+    staging = Path(tempfile.mkdtemp(prefix='.i-', dir=destination))
     try:
         for name in [row['path'] for row in manifest['files']] + ['manifest.json']:
             target = staging / name
@@ -259,6 +259,7 @@ def main():
     parser.add_argument('--destination', type=Path)
     parser.add_argument('--manifest-sha256')
     parser.add_argument('--inspect-archives', action='store_true')
+    parser.add_argument('--short-directory', action='store_true')
     parser.add_argument('--mode', choices=('operator-local', 'reviewed-oci'), default='operator-local')
     args = parser.parse_args()
     try:
@@ -269,7 +270,8 @@ def main():
         else:
             if not args.manifest_sha256: parser.error('verification requires --manifest-sha256')
             if args.destination:
-                print(install(args.source, args.destination, args.manifest_sha256, args.primary_manifest_sha256, mode=args.mode))
+                print(install(args.source, args.destination, args.manifest_sha256, args.primary_manifest_sha256,
+                              mode=args.mode, short_directory=args.short_directory))
             else:
                 verify_native_runtime_pack(args.source, args.manifest_sha256, args.primary_manifest_sha256, mode=args.mode)
                 print('Native CUDA pack: verified')

@@ -61,6 +61,17 @@ class NativeRuntimeTests(unittest.TestCase):
         (final / 'windows/cuda/ggml-cuda.dll').write_bytes(b'corrupted')
         with self.assertRaises(AssetPackError): native.install(self.candidate, dest, digest, self.primary)
 
+    def test_short_install_reuses_verified_legacy_pack_without_removing_it(self):
+        digest = self.approve()
+        legacy = native.install(self.candidate, self.root / 'legacy', digest, self.primary)
+        final = native.install(legacy, self.root / 'short', digest, self.primary, short_directory=True)
+        self.assertEqual(final.name, digest[:24])
+        self.assertEqual(native.install(legacy, final.parent, digest, self.primary, short_directory=True), final)
+        self.assertTrue(legacy.is_dir())
+        (final / 'windows/cuda/ggml-cuda.dll').write_bytes(b'tampered')
+        with self.assertRaises(AssetPackError):
+            native.install(legacy, final.parent, digest, self.primary, short_directory=True)
+
     def test_tampered_missing_or_extra_binary_rejected(self):
         digest = self.approve()
         path = self.candidate / 'windows/cuda/ggml-cuda.dll'

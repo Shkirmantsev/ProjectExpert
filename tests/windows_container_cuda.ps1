@@ -10,6 +10,7 @@ $global:probeFails = $false
 $global:gpuSlower = $false
 $global:nativeCalls = 0
 $global:cudaStartFails = $false
+$global:runningProduction = $false
 function global:nvidia-smi { }
 function global:docker {
     $call = $args -join ' '
@@ -28,6 +29,8 @@ function global:docker {
         $median = 10
         if ($call -match 'compose.cuda.yaml') { $median = 5; if ($global:gpuSlower) { $median = 20 } }
         @{median_ms=$median} | ConvertTo-Json
+    } elseif ($call -match 'ps --status running -q production' -and $global:runningProduction) {
+        'fixture-production-id'
     } elseif ($call -match ' up ') {
         if ($global:cudaStartFails -and $call -match 'compose.cuda.yaml') { $global:LASTEXITCODE = 71 }
         $global:childDevice = $env:PI_GPU_DEVICE
@@ -37,11 +40,11 @@ try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Copy-Item -Path (Join-Path $PSScriptRoot '../distribution/deployment/*') -Destination $temp -Recurse
     @'
-param($Backend,$Model)
+param($Backend,$Model,$Port,$PlanPath)
 $global:nativeCalls++
 $cache = Join-Path $PSScriptRoot 'accelerator'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
-@{ok=$true;backend='cpu';device='none';fit_target_mib=192} | ConvertTo-Json | Set-Content (Join-Path $cache 'plan.json')
+@{ok=$true;backend='cpu';device='none';fit_target_mib=192} | ConvertTo-Json | Set-Content -LiteralPath $PlanPath
 '@ | Set-Content (Join-Path $temp 'setup-windows-accelerator.ps1')
     $env:PI_ACCELERATOR = 'cuda'
     $env:PI_EMBEDDING_MODEL = 'gemma'
@@ -61,24 +64,40 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.transport -ne 'container' -or $global:nativeCalls -ne 0) { throw 'Auto failed to retain the faster container GPU' }
     $global:gpuSlower = $true
+    $global:cudaCalls.Clear()
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.backend -ne 'cpu') { throw 'Auto retained a slower CUDA container' }
+    if (($global:cudaCalls -join "`n") -match '(?m) down(?: |$)') { throw 'Calibration tore down production' }
     $env:PI_ACCELERATOR = 'cuda'
     $global:cudaStartFails = $true
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.backend -ne 'cpu' -or $global:nativeCalls -ne 0) { throw 'Failed managed CUDA startup did not retry the CPU profile' }
+    $global:runningProduction = $true
+    $global:cudaCalls.Clear()
+    $planFile = Join-Path $temp 'accelerator/plan.json'
+    $savedCpuPlan = Get-Content -LiteralPath $planFile -Raw
+    $failedActivation = $false
+    try { & (Join-Path $temp 'compose.ps1') up -d } catch { $failedActivation = $true }
+    if (-not $failedActivation -or (Get-Content -LiteralPath $planFile -Raw) -cne $savedCpuPlan -or
+        -not ($global:cudaCalls -match 'compose.cpu.yaml up -d')) {
+        throw 'Failed replacement did not reapply the previous CPU plan'
+    }
+    $global:runningProduction = $false
     $global:cudaStartFails = $false
     $global:probeFails = $true
     & (Join-Path $temp 'compose.ps1') up -d
     if ($global:nativeCalls -ne 1) { throw 'Unavailable Docker GPU did not use the existing fallback' }
     $env:PI_ACCELERATOR_STRICT='1'
     $global:cudaCalls.Clear()
+    $planFile = Join-Path $temp 'accelerator/plan.json'
+    $previousPlan = Get-Content -LiteralPath $planFile -Raw
     $failed=$false
     try { & (Join-Path $temp 'compose.ps1') up -d } catch { $failed = $_ -match 'accelerator_strict_unavailable' }
     if (-not $failed -or (($global:cudaCalls -join "`n") -match ' up ')) { throw 'Strict unavailable CUDA started production/CPU fallback' }
     if ($env:PI_ACCELERATOR -ne 'cuda' -or $env:PI_GPU_DEVICE -ne 'CUDA1') { throw 'Strict failure changed host preference' }
+    if ((Get-Content -LiteralPath $planFile -Raw) -cne $previousPlan) { throw 'Strict failure replaced the active plan' }
     $env:PI_ACCELERATOR_STRICT=''
 
     if ($env:PI_GPU_DEVICE -ne 'CUDA1' -or $env:PI_ACCELERATOR -ne 'cuda') { throw 'Host environment was changed' }
@@ -91,6 +110,6 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     Remove-Item Function:docker,Function:nvidia-smi -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,childDevice,cudaStartFails -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,childDevice,cudaStartFails,runningProduction -Scope Global -ErrorAction SilentlyContinue
 }
 $global:LASTEXITCODE = 0
