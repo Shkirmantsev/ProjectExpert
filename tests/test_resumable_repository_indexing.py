@@ -11,7 +11,7 @@ from unittest.mock import patch
 from pi_platform.core.control.retrieval_settings import RetrievalSettings
 from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
 from pi_platform.core.orchestration.repository_indexing import index_repository
-from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
+from pi_platform.adapters.runtime.sqlite_ingestion_cache import candidate_publication, indexing_progress
 from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
 
 
@@ -102,6 +102,33 @@ class ResumableRepositoryTests(unittest.TestCase):
         new = self.build()
         self.assertFalse(previous & set(new.extra['chunk_ids']))
         self.assertFalse(new.multi_stage_retrieval.retrieve(RetrievalQuery('parcel')).hits)
+
+    def test_empty_image_is_a_terminal_source_skip(self):
+        from pi_platform.core.ingest.failures import CandidateIndexingError
+        from pi_platform.core.orchestration import repository_indexing
+
+        (self.root / 'empty.png').touch()
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            self.assertEqual(options['embedding_alias'], 'gemma')
+            return build_runtime(**{**options, 'embedding_alias': 'hashing'})
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime',
+                side_effect=build_without_model_assets):
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+                candidate = self.build()
+                with candidate_publication(self.cache, candidate):
+                    pass
+            self.assertEqual(candidate.extra['source_coverage'], {'eligible': 3, 'indexed': 2, 'skipped': 1})
+            self.assertEqual(candidate.extra['source_failures'][0]['category'], 'invalid_media')
+            self.assertNotIn('empty.png', {hit.metadata.sourcePath
+                                          for hit in candidate.extra['chunk_catalog'].values()})
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '1'}):
+                with self.assertRaises(CandidateIndexingError) as failure:
+                    self.build()
+            self.assertEqual(failure.exception.categories, {'invalid_media': 1})
 
     def test_unsupported_image_blocks_complete_candidate(self):
         (self.root / 'photo.png').write_bytes(b'pixels')

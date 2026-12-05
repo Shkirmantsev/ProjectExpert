@@ -74,3 +74,13 @@ change; it does not adopt proposed requirements into current OpenSpec specs.
 
 See [operator setup and recovery](../../../docs/FAST_WORKSPACE.md) and
 [implementation plan](../../../docs/superpowers/plans/2026-11-10-managed-fast-workspace.md).
+
+## Scheduled checkpoint cadence
+
+The supervisor loads the last verified checkpoint status from the kit. An
+unchanged generation or a recent verified backup suppresses a scheduled write.
+Generation probes are limited to once every five minutes and the default
+minimum backup interval is one day. The helper keeps one verified backup by
+default and verifies each retention candidate once per pruning operation.
+The current format still writes a full consistent checkpoint. See the
+[deployment guide](../../../distribution/deployment/README.md#managed-workspace-opt-in).

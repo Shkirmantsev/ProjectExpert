@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testCheckpoint(t *testing.T, files map[string][]byte) string {
@@ -127,5 +129,48 @@ func TestFirstStartImageFromVerifiedRelease(t *testing.T) {
 	os.WriteFile(filepath.Join(kit, "deployment.env"), []byte("PI_IMAGE=custom:operator\r\n"), 0600)
 	if got := configuredImage(kit); got != "custom:operator" {
 		t.Fatal("lost explicit kit override")
+	}
+}
+
+func TestScheduledBackupSkipsRecentAndUnchangedAfterRestart(t *testing.T) {
+	kit := t.TempDir()
+	t.Setenv("PI_RUNTIME_BACKUP", "")
+	t.Setenv("PI_RUNTIME_BACKUP_INTERVAL_MINUTES", "1440")
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	previous := filepath.Join(kit, "verified-backup")
+	if err := os.Mkdir(previous, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(filepath.Join(kit, "workspace-backup-status.json"), map[string]any{
+		"generation": "previous", "last_backup": now, "path": previous,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	probes, writes := 0, 0
+	generation := "previous"
+	read := func(context.Context) (string, error) { probes++; return generation, nil }
+	write := func(context.Context) error { writes++; return nil }
+	var schedule backupSchedule
+	if err := schedule.run(context.Background(), kit, now.Add(time.Hour), read, write); err != nil {
+		t.Fatal(err)
+	}
+	if probes != 0 || writes != 0 {
+		t.Fatalf("recent backup: probes=%d writes=%d", probes, writes)
+	}
+	due := now.Add(24 * time.Hour)
+	for _, stamp := range []time.Time{due, due.Add(5 * time.Second)} {
+		if err := schedule.run(context.Background(), kit, stamp, read, write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if probes != 1 || writes != 0 {
+		t.Fatalf("unchanged generation: probes=%d writes=%d", probes, writes)
+	}
+	generation = "next"
+	if err := schedule.run(context.Background(), kit, due.Add(5*time.Minute), read, write); err != nil {
+		t.Fatal(err)
+	}
+	if probes != 2 || writes != 1 {
+		t.Fatalf("changed generation: probes=%d writes=%d", probes, writes)
 	}
 }

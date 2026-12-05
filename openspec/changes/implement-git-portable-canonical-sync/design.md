@@ -39,3 +39,15 @@ Reject machine-bound payloads and credential patterns rather than strip them.
 
 Limit: import/export buffers one source output, as the existing pipeline does;
 oversize summaries/records fail explicitly. Corpus-level sorting is disk-backed.
+
+The migration stabilization slice keeps synchronous publication submission
+bounded to private proposal metadata. Both the queued worker and the signed
+materialiser bind the reviewed snapshot. A single semantic spool verifies the
+staged tree. Installed hashes and final HMAC authorization remain required.
+The production readers, writer and retained audit resolve a shared logical
+budget. The existing text layout and per-file constraints still apply.
+
+A staging job owns its newly allocated private proposal directory until it
+returns a complete proposal. A handled staging failure removes that directory
+without touching other proposals. Restart sweeping and proposal retention are
+separate work.

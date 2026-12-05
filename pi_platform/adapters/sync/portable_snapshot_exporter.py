@@ -3,10 +3,11 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import uuid
 
-from .portable_format import ROOT, PortableSnapshotError, add_record, confined, decode, read_bounded, sha, spool, write_snapshot
+from .portable_format import ROOT, PortableSnapshotError, add_record, confined, decode, read_bounded, sha, snapshot_budget, spool, write_snapshot
 from .portable_snapshot_reader import eligible_path, validate_payload, verified_snapshot
 
 
@@ -35,7 +36,6 @@ def _sources(db, generation):
 
 def stage_export(target, cache_root, *, include_vectors=False, cap=None):
     """No Git-owned writes; caller serializes against index publication."""
-    from pi_platform.adapters.runtime.sqlite_ingestion_cache import exclusive_indexer
     target, cache_root = Path(target).resolve(), Path(cache_root).resolve()
     from pi_platform.adapters.fs.private_cache import ensure_private_cache
     ensure_private_cache(target, cache_root)
@@ -43,17 +43,24 @@ def stage_export(target, cache_root, *, include_vectors=False, cap=None):
         cap = int(os.environ.get('PI_PORTABLE_SHARD_MIB', '8')) * 1024 * 1024
     if not 1024 * 1024 <= cap <= 16 * 1024 * 1024:
         raise PortableSnapshotError('Portable shard cap must be 1 through 16 MiB')
-    maximum_total = int(os.environ.get('PI_PORTABLE_MAX_TOTAL_MIB', '2048')) * 1024 * 1024
-    maximum_files = int(os.environ.get('PI_PORTABLE_MAX_FILES', '100000'))
-    if not 1 <= maximum_files <= 100000 or not 1 <= maximum_total <= 2048 * 1024 * 1024:
-        raise PortableSnapshotError('Portable storage budget outside supported bounds')
-    version = _version(target)
-    input_version = _version(target, include_portable=False)
-    from .safe_export_projector import source_reviews
-    from .portable_format import encode
-    policy_hash = sha(encode(source_reviews(cache_root)))
+    maximum_total, maximum_files = snapshot_budget()
     staging = cache_root / 'portable-staging' / uuid.uuid4().hex
     staging.mkdir(parents=True, mode=0o700)
+    try:
+        return _stage_proposal(target, cache_root, staging, include_vectors, cap,
+                               maximum_total, maximum_files)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_total, maximum_files):
+    from pi_platform.adapters.runtime.sqlite_ingestion_cache import exclusive_indexer
+    from .safe_export_projector import source_reviews
+    from .portable_format import encode
+    version = _version(target)
+    input_version = _version(target, include_portable=False)
+    policy_hash = sha(encode(source_reviews(cache_root)))
     knowledge = staging / 'knowledge'
     knowledge.mkdir(mode=0o700)
     from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
@@ -96,7 +103,6 @@ def stage_export(target, cache_root, *, include_vectors=False, cap=None):
             from .checked_context import project_contexts
             context_count = project_contexts(db, production, generation)
             if not source_count and not context_count:
-                import shutil
                 shutil.rmtree(staging)
                 return {'state': 'no-exportable-sources', 'sources': 0,
                         'excludedSourceCount': excluded_count, 'excludedReasonCounts': reasons,
@@ -252,6 +258,7 @@ def _audit_retained_files(current, proposed_paths, inventory, cache_root, propos
             restricted[name] = (reviews.get(name, {}).get('classification') == 'confidential' or
                 bool(entry and (not eligible_path(name, entry.policy) or sensitive_file(confined(current.parent, name)))))
         return restricted[name]
+    maximum_total, maximum_files = snapshot_budget()
     total = count = 0
     for family in ('objects', 'chunks', 'graph', 'sources', 'vectors', 'manifests'):
         directory = current / family
@@ -270,7 +277,7 @@ def _audit_retained_files(current, proposed_paths, inventory, cache_root, propos
             count += 1
             raw = read_bounded(confined(current, relative))
             total += len(raw)
-            if count > 100000 or total > 2048 * 1024 * 1024:
+            if count > maximum_files or total > maximum_total:
                 raise PortableSnapshotError('Retained generated tree exceeds audit budget')
             if path.suffix not in {'.json', '.jsonl', '.yaml', '.yml'} or sensitive_text(raw.decode('utf-8', errors='replace')):
                 raise PortableSnapshotError('Retained generated files require reviewed cleanup; inspect Git history and rotate exposed credentials')

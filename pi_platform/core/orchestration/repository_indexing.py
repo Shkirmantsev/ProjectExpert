@@ -366,14 +366,22 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 })
                 if report.error_category in {"configuration_error", "internal_error", "cancelled"}:
                     fatal[report.error_category] += 1
-        if config.embedding_model not in {'gemma', 'gemma-torch'}:
-            for source in media_sources:
-                cache.invalidate_source(source.id, stale=False)
-                failures.append({'path': source.metadata.sourcePath, 'category': 'unsupported_modality',
-                                 'error': 'Image embeddings require the Gemma binding'})
-                diagnostics.append({'path': source.metadata.sourcePath, 'sourceHash': source.contentHash,
-                                    'family': source.family, 'category': 'unsupported_modality',
-                                    'stage': 'source', 'attempts': 1})
+        empty_digest = hashlib.sha256(b'').hexdigest()
+        media_supported = config.embedding_model in {'gemma', 'gemma-torch'}
+        rejected_media = set()
+        for source in media_sources:
+            if source.contentHash == empty_digest:
+                category, message = 'invalid_media', 'Image file is empty'
+            elif not media_supported:
+                category, message = 'unsupported_modality', 'Image embeddings require the Gemma binding'
+            else:
+                continue
+            rejected_media.add(source.id)
+            cache.invalidate_source(source.id, stale=False)
+            failures.append({'path': source.metadata.sourcePath, 'category': category, 'error': message})
+            diagnostics.append({'path': source.metadata.sourcePath, 'sourceHash': source.contentHash,
+                                'family': source.family, 'category': category,
+                                'stage': 'source', 'attempts': 1})
         if durable_cache is not None and not restore_only:
             from pi_platform.core.ingest.source_failure_report import write_source_failures
             durable_cache.assert_fence()
@@ -394,8 +402,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             pdf_db.commit()
             pdf_db.close()
     if durable_cache is not None:
-        if config.embedding_model in {'gemma', 'gemma-torch'}:
-            for source in media_sources:
+        for source in media_sources:
+            if source.id not in rejected_media:
                 persist_image(cache, source, driver)
         indexed = len(cache.source_ids())
         if indexed + len(failures) != eligible or (failures and not indexed):
@@ -474,7 +482,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 tokenEstimate=max(1, len(text.split())))
             active.append(ActiveChunk(cid, text_hash, text, text_hash, meta))
     for entry in image_entries:
-        if config.embedding_model not in {'gemma', 'gemma-torch'}:
+        if 'repo:' + entry.path in rejected_media:
             continue
         path = (target / entry.path).resolve()
         if not path.is_relative_to(target):

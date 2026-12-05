@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,7 +49,24 @@ func allowedCheckpoint(name string) bool {
 	}
 	return false
 }
+
+type backupReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r backupReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(buffer)
+}
+
 func verifyBackup(root string) (Checkpoint, error) {
+	return verifyBackupContext(context.Background(), root)
+}
+
+func verifyBackupContext(ctx context.Context, root string) (Checkpoint, error) {
 	var m Checkpoint
 	data, e := os.ReadFile(filepath.Join(root, "checkpoint-manifest.json"))
 	if e != nil || len(data) > 16*1024*1024 {
@@ -74,7 +93,7 @@ func verifyBackup(root string) (Checkpoint, error) {
 			return m, err
 		}
 		h := sha256.New()
-		_, err = io.Copy(h, f)
+		_, err = io.Copy(h, backupReader{ctx, f})
 		f.Close()
 		if err != nil || hex.EncodeToString(h.Sum(nil)) != meta.SHA {
 			return m, errors.New("backup checksum mismatch")
@@ -162,12 +181,8 @@ func extractBackup(stream io.Reader, root string) error {
 			return e
 		}
 	}
-	_, e := verifyBackup(root)
-	if e != nil {
-		return e
-	}
 	var dirs []string
-	e = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	e := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -197,11 +212,56 @@ func runtimeArgs(c Config, write bool) []string {
 		"--mount", "type=volume,src=" + c.Runtime + ",dst=/repo/.project-intelligence-cache" + mode,
 		"--entrypoint", "python", c.Image}
 }
-func activeGeneration(c Config) (string, error) {
+func activeGeneration(ctx context.Context, c Config) (string, error) {
 	args := runtimeArgs(c, false)
 	args = append(args, "-c", `import json,pathlib;p=pathlib.Path('/repo/.project-intelligence-cache/runtime-state/active-version.json'); print(json.loads(p.read_text()).get('active_index_generation','') if p.exists() else '')`)
-	return command(args...)
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(probeCtx, "docker", args...).Output()
+	return strings.TrimSpace(string(raw)), err
 }
+
+type backupSchedule struct {
+	nextProbe time.Time
+}
+
+func (s *backupSchedule) run(ctx context.Context, kit string, now time.Time,
+	readGeneration func(context.Context) (string, error), writeBackup func(context.Context) error) error {
+	if os.Getenv("PI_RUNTIME_BACKUP") == "off" || now.Before(s.nextProbe) {
+		return nil
+	}
+	s.nextProbe = now.Add(5 * time.Minute)
+	interval := 24 * time.Hour
+	if raw := os.Getenv("PI_RUNTIME_BACKUP_INTERVAL_MINUTES"); raw != "" {
+		minutes, err := time.ParseDuration(raw + "m")
+		if err != nil || minutes < time.Minute {
+			return errors.New("PI_RUNTIME_BACKUP_INTERVAL_MINUTES must be a positive duration in minutes")
+		}
+		interval = minutes
+	}
+	var previous struct {
+		At         time.Time `json:"last_backup"`
+		Generation string    `json:"generation"`
+		Path       string    `json:"path"`
+	}
+	raw, err := os.ReadFile(filepath.Join(kit, "workspace-backup-status.json"))
+	if err == nil {
+		decodeErr := json.Unmarshal(raw, &previous)
+		info, statErr := os.Stat(previous.Path)
+		if decodeErr != nil || statErr != nil || !info.IsDir() {
+			previous.At, previous.Generation = time.Time{}, ""
+		}
+	}
+	if !previous.At.IsZero() && now.Sub(previous.At) < interval {
+		return nil
+	}
+	generation, err := readGeneration(ctx)
+	if err != nil || generation == "" || generation == previous.Generation {
+		return err
+	}
+	return writeBackup(ctx)
+}
+
 func backupRoot(c Config) (string, error) {
 	root := os.Getenv("PI_RUNTIME_BACKUP_DIR")
 	if root == "" {
@@ -224,7 +284,11 @@ func backupRoot(c Config) (string, error) {
 	}
 	return resolved, nil
 }
-func backup(c Config, kit string) (result error) {
+func backup(c Config, kit string) error {
+	return backupContext(context.Background(), c, kit)
+}
+
+func backupContext(ctx context.Context, c Config, kit string) (result error) {
 	defer func() {
 		if result != nil {
 			var state map[string]any
@@ -243,14 +307,22 @@ func backup(c Config, kit string) (result error) {
 		return e
 	}
 	defer lock.Close()
-	return backupLocked(c, kit)
+	return backupLocked(ctx, c, kit)
 }
-func backupLocked(c Config, kit string) error {
+func backupLocked(ctx context.Context, c Config, kit string) error {
 	if os.Getenv("PI_RUNTIME_BACKUP") == "off" {
 		return nil
 	}
 	if e := pinned(c); e != nil {
 		return e
+	}
+	retention := 1
+	if raw := os.Getenv("PI_RUNTIME_BACKUP_RETENTION"); raw != "" {
+		configured, err := strconv.Atoi(raw)
+		if err != nil || configured < 1 || configured > 32 {
+			return errors.New("PI_RUNTIME_BACKUP_RETENTION must be 1..32")
+		}
+		retention = configured
 	}
 	root, e := backupRoot(c)
 	if e != nil {
@@ -262,7 +334,7 @@ func backupLocked(c Config, kit string) error {
 	}
 	defer os.RemoveAll(temporary)
 	args := append(runtimeArgs(c, true), "-m", "pi_platform.adapters.runtime.runtime_checkpoint_export", "create", "--target", "/repo")
-	cmd := exec.Command("docker", args...)
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stderr = os.Stderr
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
@@ -282,9 +354,12 @@ func backupLocked(c Config, kit string) error {
 	if wait != nil {
 		return wait
 	}
-	m, e := verifyBackup(temporary)
+	m, e := verifyBackupContext(ctx, temporary)
 	if e != nil {
 		return e
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + identityHash(m.Generation)[:16]
 	final := filepath.Join(root, name)
@@ -299,37 +374,49 @@ func backupLocked(c Config, kit string) error {
 	}
 	// Host acknowledgment follows verification and the final rename.
 	ack := append(runtimeArgs(c, true), "-c", `from pathlib import Path; from pi_platform.core.runtime.runtime_checkpoint import atomic_json; import datetime; atomic_json(Path('/repo/.project-intelligence-cache/checkpoint-status.json'), {'last_backup':datetime.datetime.now(datetime.timezone.utc).isoformat(),'error':None,'state':'host-verified'})`)
-	if _, e = command(ack...); e != nil {
+	ackCtx, cancelAck := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelAck()
+	if e = exec.CommandContext(ackCtx, "docker", ack...).Run(); e != nil {
 		return e
 	}
-	// Retention only prunes verified completed generations, preserving newest good.
+	// Verify each existing candidate once. Always keep the just-verified backup.
 	entries, _ := os.ReadDir(root)
-	var valid []string
+	type retainedBackup struct {
+		path  string
+		bytes int64
+	}
+	size := func(checkpoint Checkpoint) int64 {
+		var total int64
+		for _, file := range checkpoint.Files {
+			total += file.Size
+		}
+		return total
+	}
+	valid := []retainedBackup{{path: final, bytes: size(m)}}
+	total := valid[0].bytes
 	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-			path := filepath.Join(root, entry.Name())
-			if _, err := verifyBackup(path); err == nil {
-				valid = append(valid, path)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(root, entry.Name())
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && path != final {
+			if checkpoint, err := verifyBackupContext(ctx, path); err == nil {
+				bytes := size(checkpoint)
+				valid = append(valid, retainedBackup{path: path, bytes: bytes})
+				total += bytes
 			}
 		}
 	}
-	sort.Strings(valid)
-	var total int64
-	for _, path := range valid {
-		m, _ := verifyBackup(path)
-		for _, f := range m.Files {
-			total += f.Size
+	sort.Slice(valid[1:], func(i, j int) bool { return valid[i+1].path < valid[j+1].path })
+	for len(valid) > 1 && (len(valid) > retention || total > 40*1024*1024*1024) {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-	for len(valid) > 1 && (len(valid) > 3 || total > 40*1024*1024*1024) {
-		m, _ := verifyBackup(valid[0])
-		for _, f := range m.Files {
-			total -= f.Size
-		}
-		if e = os.RemoveAll(valid[0]); e != nil {
+		if e = os.RemoveAll(valid[1].path); e != nil {
 			return e
 		}
-		valid = valid[1:]
+		total -= valid[1].bytes
+		valid = append(valid[:1], valid[2:]...)
 	}
 	return nil
 }

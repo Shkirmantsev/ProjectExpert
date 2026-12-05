@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .portable_format import (
-    ROOT, PortableSnapshotError, decode, read_snapshot, sha, source_path, spool,
+    ROOT, PortableSnapshotError, decode, read_snapshot, sha, snapshot_budget, source_path, spool,
 )
 
 
@@ -199,9 +199,11 @@ def validate_records(db):
 
 @contextmanager
 def verified_snapshot(knowledge_root, cache_root, *, root_raw=None):
+    maximum_total, maximum_files = snapshot_budget()
     with spool(Path(cache_root) / 'portable-work') as db:
         try:
-            report = read_snapshot(knowledge_root, db, root_raw=root_raw)
+            report = read_snapshot(knowledge_root, db, root_raw=root_raw,
+                                   max_total=maximum_total, max_files=maximum_files)
             validate_records(db)
             if 'scope' not in report and db.execute("SELECT 1 FROM records WHERE kind='context' LIMIT 1").fetchone():
                 raise PortableSnapshotError('Checked context requires an explicit projection scope')

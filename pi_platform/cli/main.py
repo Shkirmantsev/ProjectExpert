@@ -1239,7 +1239,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         elif kind == 'knowledge.publish':
             # The monitor detects actual canonical root changes, including
             # changes from other processes. An identical export needs no refresh.
-            return knowledge_sync.publish(details['stagingId'])
+            return knowledge_sync.publish(details['stagingId'], snapshot_id=details['snapshotId'])
         elif kind == "models.pull":
             result = _cmd_models_pull(argparse.Namespace(target=target, alias=details["alias"]))
             if result:

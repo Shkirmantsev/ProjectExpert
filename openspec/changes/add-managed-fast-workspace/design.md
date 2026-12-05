@@ -44,3 +44,9 @@ host filesystem and virtualized bind durability remain native acceptance gates.
 ## Risks and rollback
 
 Windows hardware and login lifecycle require actual acceptance; builds/tests do not prove deployment support. Unattended recovery is advertised only after a per-user startup hook is installed. Bind remains the fallback for new installs. Restore never replaces an active runtime in place.
+
+The workspace supervisor checks persisted verified-backup status before an
+engine generation probe. Probe cadence and the checkpoint interval are
+independent. Schedule cancellation reaches the backup child and hashing before
+rename. A successful checkpoint is recorded before retention prunes older
+verified backups. Incremental checkpoint payloads are future work.

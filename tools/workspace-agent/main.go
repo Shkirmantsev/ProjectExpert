@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -566,8 +567,24 @@ func run() error {
 		defer f.Close()
 		os.Remove(filepath.Join(k, "workspace-stop"))
 		backoff := time.Second
-		lastBackup := time.Time{}
-		lastGeneration := ""
+		backupCtx, cancelBackups := context.WithCancel(context.Background())
+		defer cancelBackups()
+		go func() {
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-backupCtx.Done():
+					return
+				case <-ticker.C:
+					if stopRequested(k) {
+						cancelBackups()
+						return
+					}
+				}
+			}
+		}()
+		var schedule backupSchedule
 		events := watch(c.Repo, k)
 		for {
 			if _, e := os.Stat(filepath.Join(k, "workspace-stop")); e == nil {
@@ -590,22 +607,12 @@ func run() error {
 				if stopRequested(k) {
 					return nil
 				}
-				if os.Getenv("PI_RUNTIME_BACKUP") != "off" {
-					generation, err := activeGeneration(c)
-					interval := 30 * time.Minute
-					if raw := os.Getenv("PI_RUNTIME_BACKUP_INTERVAL_MINUTES"); raw != "" {
-						if minutes, err := time.ParseDuration(raw + "m"); err == nil && minutes >= time.Minute {
-							interval = minutes
-						}
-					}
-					if err == nil && generation != "" && (generation != lastGeneration || time.Since(lastBackup) >= interval) && time.Since(lastBackup) >= time.Minute {
-						if err = backup(c, k); err != nil {
-							fmt.Fprintln(os.Stderr, "Runtime backup pending:", err)
-						} else {
-							lastGeneration = generation
-							lastBackup = time.Now()
-						}
-					}
+				if err := schedule.run(backupCtx, k, time.Now(), func(ctx context.Context) (string, error) {
+					return activeGeneration(ctx, c)
+				}, func(ctx context.Context) error {
+					return backupContext(ctx, c, k)
+				}); err != nil && backupCtx.Err() == nil {
+					fmt.Fprintln(os.Stderr, "Runtime backup pending:", err)
 				}
 				select {
 				case <-events:

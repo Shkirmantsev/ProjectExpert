@@ -233,3 +233,12 @@ remains unclassified until that diagnostic is collected; no checksum/license rul
 is weakened. Native host serving binds 0.0.0.0 for authenticated Docker/WSL access,
 with Windows Firewall restricting reachability to the intended host/container peers.
 See [recovery guide](../../../docs/PRODUCTION_SOURCE_RECOVERY.md).
+
+## Migration stabilization boundaries
+
+The application worker owns staged Git verification and root publication. The
+browser submission queues the exact reviewed IDs. The managed workspace
+supervisor separately schedules verified host checkpoints using its persisted
+last successful backup. A scheduled checkpoint is a private full recovery
+artifact, while a Git snapshot contains filtered portable records.
+Zero-byte image inputs are attributed to the source stage before inference.

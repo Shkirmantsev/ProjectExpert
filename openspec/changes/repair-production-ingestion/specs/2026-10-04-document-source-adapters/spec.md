@@ -12,3 +12,13 @@ The platform MUST decode Java, SQL and plain text using strict Unicode precedenc
 - **WHEN** a fallback rule changes for one source
 - **THEN** its pipeline identity changes and unrelated sources retain compatible cache keys
 - **AND** portable imports cannot silently reuse the incompatible source
+
+### Requirement: Empty image input is a terminal source outcome
+
+An empty supported image SHALL be recorded as an invalid media source before projection or embedding. Strict completeness SHALL reject the incomplete candidate. Permissive completeness SHALL report the skipped source and allow remaining valid sources to publish. The source SHALL NOT have a fabricated media vector and SHALL be reconsidered when its bytes change.
+
+#### Scenario: A repository contains a zero-byte image
+
+- **WHEN** the image is discovered with otherwise valid project sources
+- **THEN** it SHALL be classified as invalid media before embedding
+- **AND** permissive indexing SHALL publish with the skipped source recorded

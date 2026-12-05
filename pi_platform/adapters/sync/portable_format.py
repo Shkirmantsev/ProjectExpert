@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
@@ -22,6 +23,18 @@ ATTRIBUTES = {
 
 class PortableSnapshotError(ValueError):
     """Declared portable state is corrupt, incomplete, unsafe or incompatible."""
+
+
+def snapshot_budget():
+    """Resolve the same bounded limits for production read, write and audit."""
+    try:
+        mib = int(os.environ.get('PI_PORTABLE_MAX_TOTAL_MIB', '2048'))
+        files = int(os.environ.get('PI_PORTABLE_MAX_FILES', str(MAX_FILES)))
+    except ValueError as exc:
+        raise PortableSnapshotError('Invalid portable storage budget') from exc
+    if not 1 <= mib <= 8192 or not 1 <= files <= MAX_FILES:
+        raise PortableSnapshotError('Portable storage budget outside supported bounds')
+    return mib * 1024 * 1024, files
 
 
 def encode(value):

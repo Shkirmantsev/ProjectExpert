@@ -100,3 +100,10 @@ NTFS locking under load; actual verifier failure category; physical MX550 CUDA a
 Intel Vulkan smoke/performance/firewall isolation; first corporate no-egress PDF.
 A paired app/kit release must be installed; source commits or browser refresh alone
 do not upgrade an old running container. Publication/push/merge remain owner actions.
+
+## Migration stabilization evidence
+
+The resumable production coordinator test chooses Gemma mode with asset-free
+test inference, publishes two good sources with one zero-byte image recorded as
+`invalid_media`, and verifies strict mode rejects the same input. Nonempty
+corrupt media and physical inference remain outside this regression result.

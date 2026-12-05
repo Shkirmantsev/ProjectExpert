@@ -387,6 +387,28 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(len(threads), 2)
         self.assertEqual(runtime.extra['source_parse_misses'], 2)
 
+    def test_failed_stage_removes_only_its_unreviewable_proposal(self):
+        self.publish_runtime(self.build())
+        ready = self.stage()
+        staging = self.cache() / 'portable-staging'
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.write_snapshot',
+                   side_effect=PortableSnapshotError('injected storage budget failure')):
+            with self.assertRaisesRegex(PortableSnapshotError, 'injected storage budget failure'):
+                self.stage()
+        self.assertEqual({path.name for path in staging.iterdir()}, {ready['stagingId']})
+        self.assertTrue(self.publish(ready)['published'])
+
+    def test_verifier_applies_operator_total_budget(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        with patch.dict(os.environ, {'PI_PORTABLE_MAX_TOTAL_MIB': '0'}):
+            with self.assertRaisesRegex(PortableSnapshotError, 'storage budget'):
+                with verified_snapshot(self.root / 'project-knowledge', self.cache()):
+                    self.fail('out-of-bounds budget accepted')
+        with patch.dict(os.environ, {'PI_PORTABLE_MAX_TOTAL_MIB': '3072'}):
+            with verified_snapshot(self.root / 'project-knowledge', self.cache()) as (_, report):
+                self.assertGreater(report['totalBytes'], 0)
+
     def test_signed_retry_repairs_corrupt_shard_and_verifies_success(self):
         self.publish_runtime(self.build())
         proposal = self.stage(vectors=True)
