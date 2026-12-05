@@ -70,3 +70,16 @@ class GeneratedWorktreeTests(unittest.TestCase):
             result = subprocess.run(['bash', str(kit / 'start.sh')], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text(), 'http://localhost:9123/')
+
+    def test_git_discovery_passes_safe_directory_and_handles_non_utf8_bytes(self):
+        from unittest.mock import patch, MagicMock
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / '.git' / 'objects').mkdir(parents=True)
+            (root / 'ok.md').write_text('hello')
+            fake = MagicMock(stdout=b'ok.md\x00bad\xffname.md\x00', returncode=0)
+            with patch('pi_platform.core.ingest.repository_source_discovery.subprocess.run', return_value=fake) as run:
+                entries = RepositorySourceDiscovery().discover(root).paths()
+            self.assertEqual(entries, ('ok.md',))
+            cmd = run.call_args[0][0]
+            self.assertIn(f'safe.directory={root.resolve()}', cmd)

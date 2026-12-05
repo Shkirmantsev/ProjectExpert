@@ -218,6 +218,17 @@ class ResumableRepositoryTests(unittest.TestCase):
         self.assertEqual(status['indexing_progress']['state'], 'ready')
         self.assertIn('sources', {s['stage'] for s in status['indexing_progress']['stages']})
 
+    def test_validate_image_rejects_oversized_image_before_embedding(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from pi_platform.adapters.sync.portable_media import validate_image
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / 'tiny.png'
+            Image.new('RGB', (4, 4), color='white').save(img)
+            self.assertTrue(validate_image(img))
+            with patch('pi_platform.adapters.retrieval.llama_cpp_embedding_model.MAX_IMAGE_BYTES', 10):
+                self.assertFalse(validate_image(img))
+
 
 if __name__ == '__main__':
     unittest.main()

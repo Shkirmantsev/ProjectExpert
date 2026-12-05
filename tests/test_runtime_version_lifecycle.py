@@ -372,6 +372,20 @@ class ControlPlaneJobTests(unittest.TestCase):
                 self.assertEqual(main(["health", "--ready", "--target", tmp]), 1)
                 hydrate.assert_not_called()
 
+    def test_published_retrieval_fails_closed_when_policy_paths_missing(self):
+        from types import SimpleNamespace
+        from pi_platform.adapters.ui.composition import PublishedRetrieval
+        from pi_platform.core.sync.readiness import DefaultKnowledgeReadiness
+        from pi_platform.ports import RuntimeNotReadyError
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+        readiness = DefaultKnowledgeReadiness()
+        retrieval = PublishedRetrieval(readiness)
+        version = SimpleNamespace(active_index_generation='g1', head='h1', branch='main', working_tree_fingerprint='f1')
+        retrieval.publish(SimpleNamespace(multi_stage_retrieval=SimpleNamespace(retrieve=lambda q: None)),
+                          version=version, policy='p1', epoch=0)
+        with self.assertRaises(RuntimeNotReadyError):
+            retrieval.retrieve(RetrievalQuery(text='hello'))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -625,6 +625,8 @@ class PublishedRetrieval:
     def _policy_compatible(self, version, policy, epoch):
         if version is None:
             return True  # Non-production callers still use the strict readiness gate.
+        if self.repo_root is None or self.indexing_state_path is None:
+            return False
         from pi_platform.core.sync.version_monitor import retrieval_policy_identity
         try:
             return (self.readiness.configuration_epoch == epoch

@@ -180,6 +180,8 @@ function Test-ExternalLlamaRoute {
 }
 
 $candidatePath = $null
+$activated = $false
+$previousNative = $null
 Push-Location $PSScriptRoot
 try {
     $env:PI_LLAMA_PORT = Get-WorkspaceValue 'PI_LLAMA_PORT'

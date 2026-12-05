@@ -305,14 +305,16 @@ class RepositorySourceDiscovery:
         # A detached .git directory may be only copied metadata. Treat
         # recognized Git stores and worktree pointers as Git checkouts.
         if git_control.is_file() or (git_control / "objects").is_dir():
+            safe_dir = f"safe.directory={repo_root}"
             visible = subprocess.run(
-                ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                ["git", "-c", safe_dir, "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                 capture_output=True, check=True, timeout=30)
-            git_visible = {p.decode() for p in visible.stdout.split(b"\0") if p}
+            git_visible = {os.fsdecode(p) for p in visible.stdout.split(b"\0") if p}
             if (repo_root / "tmp").is_dir():
-                tracked = subprocess.run(["git", "-C", str(repo_root), "ls-files", "-z", "--", "tmp/"],
-                                         capture_output=True, check=True, timeout=10)
-                tracked_tmp = {p.decode() for p in tracked.stdout.split(b"\0") if p}
+                tracked = subprocess.run(
+                    ["git", "-c", safe_dir, "-C", str(repo_root), "ls-files", "-z", "--", "tmp/"],
+                    capture_output=True, check=True, timeout=10)
+                tracked_tmp = {os.fsdecode(p) for p in tracked.stdout.split(b"\0") if p}
         elif (repo_root / ".projectexpert-workspace").exists():
             from pi_platform.core.sync.workspace_sync_contract import WorkspaceSyncFence
             state = WorkspaceSyncFence(repo_root).committed()
