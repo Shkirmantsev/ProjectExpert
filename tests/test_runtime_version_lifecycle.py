@@ -134,6 +134,52 @@ class VersionMonitorTests(unittest.TestCase):
                                              poll_interval_seconds=interval)
 
 
+class PublishedRefreshReadTests(unittest.TestCase):
+    def test_same_checkout_serves_pinned_search_but_blocks_explicit_version_and_policy_changes(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+        from pi_platform.ports import RuntimeNotReadyError
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            'PI_STARTUP_PROFILE': 'minimal', 'PI_EMBEDDING_MODEL': 'hashing',
+            'PI_DENSE_INDEX': 'flat', 'PI_DOCLING_ENABLED': '0',
+        }):
+            root = Path(temp)
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-b', 'main')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                'commit', '--allow-empty', '-m', 'Initial revision')
+            cache = root / '.project-intelligence-cache'
+            source = root / 'billing.md'
+            source.write_text('# Billing\nRefund card payments to customers.\n')
+            service, readiness = build_ui_service(repo_root=root, defer_runtime=True)
+            _bootstrap_and_index_target(root, service=service, readiness=readiness, cache_root=cache)
+            mcp, _, _, _ = _build_embedded_mcp_and_a2a(target=root, cache_root=cache, service=service,
+                                                      readiness=readiness)
+            source.write_text('# Billing\nNew billing text.\n')
+            readiness.begin_refresh()
+            self.assertFalse(readiness.is_ready())
+            def search(**kwargs):
+                return asyncio.run(mcp.call_tool('project.search', {'text': 'refund', **kwargs}))
+            result = search()
+            self.assertTrue(result['ok'], result)
+            self.assertTrue(result['result']['hits'])
+            self.assertTrue(result['result']['serving_version']['stale'])
+            self.assertFalse(search(project_version='specific-version')['ok'])
+            (root / 'project-knowledge').mkdir(exist_ok=True)
+            policy = root / 'project-knowledge/project-context.yaml'
+            policy.write_text('sources: {}\n')
+            self.assertFalse(search()['ok'])
+            policy.unlink()
+            git('checkout', '-b', 'another-branch')
+            self.assertFalse(search()['ok'])
+            with self.assertRaises(RuntimeNotReadyError):
+                service._retrieval.retrieve(RetrievalQuery('refund'))
+
+
 class BootstrapHttpTests(unittest.TestCase):
     @patch.dict(os.environ, {"PI_LLAMA_ENDPOINT": "http://embeddings.invalid:8769"})
     def test_http_stays_live_and_retrieval_fails_closed_before_and_after_failure(self):

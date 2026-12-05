@@ -159,18 +159,7 @@ class ProjectVersionMonitorStub(ProjectVersionMonitor):
         return None
 
 
-def read_project_version(repo_root: Path, *, include_portable: bool = True, cache_root: Path | None = None) -> ProjectVersionState:
-    """Read content identity, including edits that leave Git status unchanged.
-
-    The discovery inventory excludes generated files and the runtime cache, so
-    writing an index cannot schedule an endless cycle of refreshes. Canonical
-    knowledge JSON is included separately because it is not a source extension.
-    """
-    from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
-
-    root = Path(repo_root).resolve()
-    from .workspace_sync_contract import WorkspaceSyncFence
-    managed = WorkspaceSyncFence(root).committed()
+def _project_ref(root, managed):
     head, branch = "unversioned", ""
     if managed is not None:
         vcs = managed["vcs"]
@@ -189,8 +178,51 @@ def read_project_version(repo_root: Path, *, include_portable: bool = True, cach
             capture_output=True, text=True, check=False,
         )
         branch = result.stdout.strip() if result.returncode == 0 else "HEAD"
+    return head, branch
+
+
+def read_project_ref(root: Path) -> tuple[str, str]:
+    """Read the repository revision without discovering or hashing sources."""
+    from .workspace_sync_contract import WorkspaceSyncFence
+    root = Path(root).resolve()
+    return _project_ref(root, WorkspaceSyncFence(root).committed())
+
+
+def retrieval_policy_identity(root: Path, cache: Path) -> str:
+    """Fingerprint inputs that can revoke checked evidence while a job runs."""
+    digest = hashlib.sha256()
+    for path in (root / 'project-knowledge/project-context.yaml',
+                 cache / 'security-state/source-reviews.json'):
+        digest.update(path.name.encode() + b'\0')
+        if path.is_symlink():
+            raise ValueError('Linked retrieval policy file')
+        try:
+            with path.open('rb') as stream:
+                digest.update(b'present\0')
+                size = 0
+                for block in iter(lambda: stream.read(65536), b''):
+                    size += len(block)
+                    if size > 16 * 1024 * 1024:
+                        raise ValueError('Oversized retrieval policy file')
+                    digest.update(block)
+        except FileNotFoundError:
+            digest.update(b'missing')
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def read_project_version(repo_root: Path, *, include_portable: bool = True, cache_root: Path | None = None) -> ProjectVersionState:
+    """Read content identity, including edits that leave Git status unchanged."""
+    from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
+    from .workspace_sync_contract import WorkspaceSyncFence
+
+    root = Path(repo_root).resolve()
+    managed = WorkspaceSyncFence(root).committed()
+    head, branch = _project_ref(root, managed)
     inventory = RepositorySourceDiscovery().discover(root)
     hashes = {entry.path: entry.content_hash for entry in inventory.entries}
+    hashes['@retrieval-policy'] = retrieval_policy_identity(
+        root, Path(cache_root) if cache_root else root / '.project-intelligence-cache')
     from pi_platform.core.ingest.source_decoding_policy import AUTOMATIC_DECODING_REVISION
     hashes['@automatic-source-decoding'] = AUTOMATIC_DECODING_REVISION
     if managed is not None:

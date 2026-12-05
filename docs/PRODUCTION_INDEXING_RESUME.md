@@ -28,7 +28,9 @@ The standalone indexer defaults to `PI_INDEX_REQUIRE_COMPLETE=1`. The kit's
 Make targets pass `0` by default through `ALLOW_SKIPPED_SOURCES=1`, allowing
 local results with `source_failures` and `source_coverage`. Set
 `ALLOW_SKIPPED_SOURCES=0` for a strict Make launch. The source stage records
-`complete_with_skips` and Git export requires zero skips.
+`complete_with_skips`. Permissive mode allows export of successful, eligible
+sources and records coverage in the manifest. Strict mode requires complete
+source coverage.
 
 The public `index_repository()` signature and existing `runtime.extra` fields
 are preserved. The runtime remains unpublished until the existing caller

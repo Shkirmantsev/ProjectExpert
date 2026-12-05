@@ -130,6 +130,29 @@ class ResumableRepositoryTests(unittest.TestCase):
                     self.build()
             self.assertEqual(failure.exception.categories, {'invalid_media': 1})
 
+    def test_corrupt_image_is_skipped_before_it_reaches_the_embedding_batch(self):
+        from PIL import Image
+        from pi_platform.core.orchestration import repository_indexing
+
+        broken = self.root / 'corrupt.png'
+        broken.write_bytes(b'\x89PNG\r\n\x1a\ntruncated image')
+        Image.new('RGB', (1, 1), 'green').save(self.root / 'valid.png')
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            return build_runtime(**{**options, 'embedding_alias': 'hashing'})
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma', 'PI_INDEX_REQUIRE_COMPLETE': '0'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime', side_effect=build_without_model_assets):
+            index = self.build()
+            self.assertEqual(index.extra['source_coverage'], {'eligible': 4, 'indexed': 3, 'skipped': 1})
+            self.assertEqual(index.extra['source_failures'][0]['category'], 'invalid_media')
+            self.assertIn('valid.png', {hit.metadata.sourcePath for hit in index.extra['chunk_catalog'].values()})
+            Image.new('RGB', (1, 1), 'red').save(broken)
+            repaired = self.build()
+            self.assertEqual(repaired.extra['source_coverage']['skipped'], 0)
+            self.assertEqual(repaired.extra['indexing_report'].embedded_count, 1)
+
     def test_unsupported_image_blocks_complete_candidate(self):
         (self.root / 'photo.png').write_bytes(b'pixels')
         with self.assertRaisesRegex(RuntimeError, 'Incomplete ingestion'):

@@ -83,3 +83,13 @@ The default logical budget is 2048 MiB. Writer, verifier and retained audit use
 the same operator-configured bounds. Browser publication grants have a separate
 default lifetime of 24 hours and preserve their existing action and repository
 scope. Manual grants also bind the reviewed snapshot. See the [operator guide](../../../docs/GIT_PORTABLE_CANONICAL_SYNC.md).
+
+## Reusing verified admissions
+
+A bounded private receipt retains compatibility keys and checked-context
+records. It contains no vector payloads. Normal refresh scans immutable shard
+bytes against the current manifest and avoids recreating the verification
+spool when compatible local records are ready. Explicit restore and missing
+compatible records use full verification. A permissive partial export can
+carry source coverage counts while the existing eligibility filter determines
+which successfully indexed content is shareable.

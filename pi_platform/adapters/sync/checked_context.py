@@ -101,12 +101,11 @@ def project_contexts(db, production, generation):
     return db.execute("SELECT count(*) FROM records WHERE kind='context'").fetchone()[0]
 
 
-def context_chunks(db, *, existing_sources=(), inventory=None, reviews=None):
+def context_chunks(contexts, *, existing_sources=(), inventory=None, reviews=None):
     """Read-only search evidence. Never seed the complete source ingestion cache."""
     existing = set(existing_sources)
     inventory = inventory or {}; reviews = reviews or {}
-    for identity, raw in db.execute("SELECT id,body FROM records WHERE kind='context' ORDER BY id"):
-        body = json.loads(raw)['body']
+    for identity, body in contexts:
         sid = 'repo:' + body['path']
         entry = inventory.get(body['path'])
         if (sid in existing or reviews.get(body['path'], {}).get('classification') == 'confidential'

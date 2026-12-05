@@ -133,3 +133,13 @@ preserved per-stage entries
 None. The seven-stage order requirement is replaced (not removed)
 by the production stage order above; all other requirements are
 preserved.
+
+### Requirement: Search may serve a pinned compatible generation during refresh
+
+Browser and MCP semantic retrieval SHALL pin one published runtime per request. While refreshing, it MAY serve that generation on the same repository revision and branch with unchanged retrieval policy and configuration. It SHALL identify the serving generation and its stale status. Without a compatible generation, or for an exact-version request during refresh, it SHALL return the existing typed not-ready error.
+
+#### Scenario: An edit is being indexed on the same checkout
+
+- **WHEN** a refresh builds a candidate while a compatible generation is already published
+- **THEN** semantic search SHALL be available against that published generation
+- **AND** a branch or confidentiality policy change SHALL prevent serving stale evidence

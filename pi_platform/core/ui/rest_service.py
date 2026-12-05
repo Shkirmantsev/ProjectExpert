@@ -227,6 +227,7 @@ class RestService(RestApiPort):
             answer=getattr(result, "llm_completion", None),
             explanations=tuple(getattr(result, "explanations", ()) or ()),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
+            serving_version=getattr(retrieval, "serving_version", None),
         )
 
     def retrieve(self, actor: UiActor, request: RetrieveRequest) -> RetrieveResult:
@@ -247,6 +248,7 @@ class RestService(RestApiPort):
             conflicts=tuple(getattr(result, "conflicts", ()) or ()),
             uncertainties=tuple(getattr(result, "uncertainties", ()) or ()),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
+            serving_version=getattr(result, "serving_version", None),
         )
 
     def sources(self, actor: UiActor) -> SourcesResult:

@@ -35,5 +35,5 @@ silently adopted or archives marked complete.
 - [x] Verify staged content once during publish and keep installed hash checks.
 - [x] Apply shared scoped capacity and approval settings.
 - [x] Remove incomplete proposals on handled staging failures.
-- [ ] Optimize portable import during warm refresh without dropping checked context.
+- [x] Optimize portable import during warm refresh without dropping checked context.
 - [ ] Measure publication at report scale and verify restoration on a packaged Windows host.

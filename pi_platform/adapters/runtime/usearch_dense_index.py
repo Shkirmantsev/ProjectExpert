@@ -346,7 +346,7 @@ class USearchDenseIndex(DenseIndexPort):
             self._metadata[cid] = dict(metadata)
         self._key_by_chunk.update(new_keys)
         self._chunk_by_key.update((key, cid) for cid, key in new_keys.items())
-        self._write_index_meta(vector_count=len(self._vectors))
+        self._write_index_meta(vector_count=len(self._key_by_chunk))
 
     def delete_chunk(self, chunkId: str) -> None:
         numeric_key = self._key_by_chunk.pop(chunkId, None)
@@ -364,7 +364,7 @@ class USearchDenseIndex(DenseIndexPort):
         self._vectors.pop(chunkId, None)
         self._metadata.pop(chunkId, None)
         # An empty generation still has the configured vector dimension.
-        self._write_index_meta(vector_count=len(self._vectors))
+        self._write_index_meta(vector_count=len(self._key_by_chunk))
 
     def query(
         self, vector: Sequence[float], top_k: int = 10,
@@ -415,7 +415,7 @@ class USearchDenseIndex(DenseIndexPort):
 
     def stats(self) -> Mapping[str, int]:
         return {
-            "vectors": len(self._vectors),
+            "vectors": len(self._key_by_chunk),
             "dim": self._dim or 0,
             "m": self._m,
             "ef_construction": self._ef_construction,
@@ -504,7 +504,7 @@ class USearchDenseIndex(DenseIndexPort):
             self.reset_candidate(output_dimension=previous_dimension)
         for start in range(0, len(records), 128):
             self.upsert_many([(chunk_id, vector, {}) for chunk_id, vector in records[start:start + 128]])
-        inserted = len(self._vectors)
+        inserted = len(self._key_by_chunk)
         if source_generation is not None:
             self.select_generation(source_generation)
         # Plan §42: atomic rename.
@@ -533,47 +533,44 @@ class USearchDenseIndex(DenseIndexPort):
         else:
             self._usearch_index = None
 
-    def _validate_native(self, index, *, vectors: Mapping[str, Sequence[float]]) -> None:
-        if int(index.ndim) != self._dim or len(index) != len(vectors):
+    def _validate_native(self, index, *, chunk_ids, samples) -> None:
+        if int(index.ndim) != self._dim or len(index) != len(chunk_ids):
             raise ANNIndexError("Native generation dimension/vector count mismatch")
         native_keys = {int(key) for key in index.keys}
         expected_keys = set(self._chunk_by_key)
-        if native_keys != expected_keys or set(self._key_by_chunk) != set(vectors):
+        if native_keys != expected_keys or set(self._key_by_chunk) != chunk_ids:
             raise ANNIndexError("Native generation keys do not match the active corpus")
-        if vectors:
+        if samples:
             import numpy as np
-            sample = next(iter(vectors.values()))
-            matches = index.search(np.asarray(sample, dtype=np.float32), min(10, len(vectors)))
-            if (not len(matches.keys) or any(int(key) not in expected_keys for key in matches.keys)
-                    or not all(math.isfinite(float(value)) for value in matches.distances)
-                    or float(matches.distances[0]) > 0.05):
-                raise ANNIndexError("Native generation sample query failed validation")
+            for sample in samples:
+                matches = index.search(np.asarray(sample, dtype=np.float32), min(10, len(chunk_ids)))
+                if (not len(matches.keys) or any(int(key) not in expected_keys for key in matches.keys)
+                        or not all(math.isfinite(float(value)) for value in matches.distances)
+                        or float(matches.distances[0]) > 0.05):
+                    raise ANNIndexError("Native generation sample query failed validation")
 
     def load_generation(self, source_generation: str, *,
-                        vectors: Mapping[str, Sequence[float]],
+                        samples: Sequence[Sequence[float]],
                         metadata: Mapping[str, Mapping[str, object]]) -> bool:
-        """Load a validated native generation using authoritative SQLite vectors.
-
-        Invalid/missing metadata or ANN files return False; the caller rebuilds
-        from vectors, without running inference for valid vector records.
-        """
+        """Load a native generation after the caller validates SQLite records in batches."""
         self.select_generation(source_generation)
         meta = self._read_index_meta()
         expected_dim = self._dim
+        chunk_ids = set(metadata)
         try:
             if (not self._real_usearch or not meta
                     or meta.get("embedding_profile_hash") != self._embedding_profile_hash
                     or meta.get("source_generation") != source_generation
                     or meta.get("index_schema_version") != DEFAULT_INDEX_SCHEMA_VERSION
                     or meta.get("dim") != expected_dim
-                    or meta.get("vector_count") != len(vectors)
+                    or meta.get("vector_count") != len(chunk_ids)
                     or not self._read_key_sidecar()
-                    or set(self._key_by_chunk) != set(vectors)
+                    or set(self._key_by_chunk) != chunk_ids
                     or not self.load()):
                 return False
-            self._validate_native(self._usearch_index, vectors=vectors)
-            self._vectors = {cid: tuple(vector) for cid, vector in vectors.items()}
-            self._metadata = {cid: dict(metadata.get(cid, {})) for cid in vectors}
+            self._validate_native(self._usearch_index, chunk_ids=chunk_ids, samples=samples)
+            self._vectors.clear()
+            self._metadata = {cid: dict(values) for cid, values in metadata.items()}
             return True
         except (ANNIndexError, ValueError, TypeError, OSError):
             return False
@@ -584,7 +581,7 @@ class USearchDenseIndex(DenseIndexPort):
         """Validate the saved candidate before publishing generation metadata."""
         self.select_generation(source_generation)
         self._atomic_save()
-        self._write_index_meta(vector_count=len(self._vectors))
+        self._write_index_meta(vector_count=len(self._key_by_chunk))
 
     # -- atomic activation (plan §42) ---------------------------------
 
@@ -608,7 +605,9 @@ class USearchDenseIndex(DenseIndexPort):
                 self._usearch_index.save(tmp_path)
                 from usearch.index import Index
                 saved = Index.restore(tmp_path, view=False)
-                self._validate_native(saved, vectors=self._vectors)
+                sample = next(iter(self._vectors.values()), None)
+                self._validate_native(saved, chunk_ids=set(self._key_by_chunk),
+                                      samples=(sample,) if sample is not None else ())
                 os.replace(tmp_path, self._index_path)
             except Exception as exc:  # pragma: no cover
                 if os.path.exists(tmp_path):

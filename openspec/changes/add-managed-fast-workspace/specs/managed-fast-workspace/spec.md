@@ -60,3 +60,12 @@ The workspace supervisor SHALL limit generation probes to once per five minutes 
 
 - **WHEN** the supervisor restarts or repeatedly observes the same published generation
 - **THEN** it SHALL honor the persisted interval and skip another scheduled backup of that generation
+
+### Requirement: Stop can cancel a blocked archive transfer
+
+The host helper SHALL make its archive transfer interruptible on stop and SHALL distinguish transfer from fenced publication in operation status. After the archive is sent, stop SHALL wait for the bounded safe commit procedure.
+
+#### Scenario: Stop is requested while writing the archive
+
+- **WHEN** source bytes are still being streamed
+- **THEN** stop SHALL cancel the transfer child and let the existing receiver integrity checks guard the previous published workspace

@@ -239,5 +239,17 @@ runs Git add, commit or push. Upgrade older readers before using checked-context
 snapshots; unsupported readers fail closed rather than import partial source caches.
 
 A staging job that returns a handled error removes its incomplete private
-proposal. Existing reviewable proposals are preserved. Cleanup after abrupt
-process termination still requires a separate recovery path.
+proposal. Existing reviewable proposals are preserved. A subsequent spool or
+checkpoint export cleans its own abandoned temporary directories after checking
+the owner lease. Older unmarked output requires an operator to assess it.
+
+An ordinary refresh can reuse a previously verified snapshot through a bounded
+private receipt. It streams the referenced shard checksums again without
+rebuilding the complete spool when compatible records are already local.
+Restore and missing compatible records still trigger full verification. Checked
+text fragments are evaluated against current source and confidentiality policy.
+
+When `PI_INDEX_REQUIRE_COMPLETE=0`, export can publish the successful, eligible
+scope of an index that skipped isolated invalid sources. The manifest includes
+`sourceCoverage`. A strict installation refuses to export that partial
+generation. Confidential and excluded sources are still governed separately.

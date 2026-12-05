@@ -42,7 +42,8 @@ class RepositoryIndexingRuntimeTests(unittest.TestCase):
         encoder.encode.side_effect = lambda texts, **kw: [Row([1/math.sqrt(512)]*512) for _ in texts]
         adapter._model = encoder
         image = self.root / 'diagram.png'
-        image.write_bytes(b'pixels version one')
+        from PIL import Image
+        Image.new('RGB', (1, 1), 'red').save(image)
         with patch.dict(os.environ, {'PI_STARTUP_PROFILE':'minimal', 'PI_EMBEDDING_MODEL':'gemma'}), patch(
                 'pi_platform.core.orchestration.retrieval_composition.EmbeddingModelFactory.build', return_value=adapter):
             first = self.build()
@@ -50,7 +51,7 @@ class RepositoryIndexingRuntimeTests(unittest.TestCase):
             self.assertTrue(any(isinstance(call.args[0][0], dict) and Path(call.args[0][0].get('image', '')).resolve() == image.resolve()
                                 for call in encoder.encode.call_args_list))
             self.assertEqual(self.build().extra['indexing_report'].reused_count, 1)
-            image.write_bytes(b'pixels version two')
+            Image.new('RGB', (1, 1), 'green').save(image)
             self.assertEqual(self.build().extra['indexing_report'].embedded_count, 1)
 
     def test_restart_reuses_vectors_and_removed_source_is_not_searchable(self):

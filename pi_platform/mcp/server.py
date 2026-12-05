@@ -217,7 +217,11 @@ def _optional(arguments: Mapping[str, Any], key: str, default=None):
     return arguments.get(key, default)
 
 
-async def _enforce_readiness(ctx: ToolContext) -> None:
+async def _enforce_readiness(ctx: ToolContext, *, published_search=False) -> None:
+    if published_search:
+        from pi_platform.adapters.ui.composition import PublishedRetrieval
+        if isinstance(ctx.multi_stage_retrieval, PublishedRetrieval):
+            return  # The retrieval handle pins and verifies the served generation.
     if not ctx.readiness.is_ready():
         snapshot = ctx.readiness.snapshot()
         raise RuntimeNotReadyError(snapshot)
@@ -225,7 +229,7 @@ async def _enforce_readiness(ctx: ToolContext) -> None:
 
 async def _tool_search(ctx: ToolContext,
                        arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
     text = _require(arguments, "text")
     top_k = int(_optional(arguments, "top_k", 10))
     filters = _optional(arguments, "filters")
@@ -250,7 +254,7 @@ async def _tool_search(ctx: ToolContext,
 
 async def _tool_retrieve_context(ctx: ToolContext,
                                  arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
     text = _require(arguments, "text")
     top_k = int(_optional(arguments, "top_k", 10))
     context_budget = int(_optional(arguments, "contextBudget", 2000))
@@ -291,7 +295,7 @@ async def _tool_retrieve_context(ctx: ToolContext,
             "selection_state": _selection_state_summary(result, bundle),
             "source": _source_summary(result, bundle),
             "provenance": _provenance_summary(result, bundle),
-            "project_version": _project_version_summary(ctx, project_version),
+            "project_version": _project_version_summary(ctx, project_version, getattr(result, "serving_version", None)),
             "conflicts": _conflict_summary(result, bundle),
             "support_relationships": _support_summary(result, bundle),
             "retrieval_trace_id": trace_id}
@@ -374,7 +378,7 @@ def _provenance_summary(
 
 
 def _project_version_summary(
-    ctx: ToolContext, requested: object,
+    ctx: ToolContext, requested: object, served: Optional[dict] = None,
 ) -> dict[str, Any]:
     """Return the runtime project version summary.
 
@@ -384,14 +388,16 @@ def _project_version_summary(
     versions side by side.
     """
 
+    served = served if isinstance(served, Mapping) else None
     snapshot = ctx.readiness.snapshot()
     try:
         return {
-            "current_head": str(snapshot.current_head or ""),
+            "current_head": str(served['head'] if served else snapshot.current_head or ""),
             "working_tree_fingerprint": str(
-                snapshot.working_tree_fingerprint or "",
+                served['working_tree_fingerprint'] if served else snapshot.working_tree_fingerprint or "",
             ),
-            "consistent": bool(snapshot.consistent),
+            "consistent": not served['stale'] if served else bool(snapshot.consistent),
+            **({"serving": served} if served else {}),
             "last_hydrate_at": str(snapshot.last_hydrate_at or ""),
             "last_reconcile_at": str(snapshot.last_reconcile_at or ""),
             "requested": _serialise(requested),

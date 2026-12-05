@@ -13,3 +13,6 @@
 - [x] Attribute zero-byte images to source-level invalid media before inference.
 - [x] Exercise strict rejection and permissive publication in the Gemma path with test inference.
 - [ ] Qualify corrupt non-empty media and retry isolation with the pinned runtimes.
+
+- [x] Verify corrupt nonempty image admission independently of model transport.
+- [x] Honor Git ignores for ordinary discovery and carry host decisions into managed mirrors.

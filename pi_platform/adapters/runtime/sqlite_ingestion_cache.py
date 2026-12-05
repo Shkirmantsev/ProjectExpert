@@ -207,6 +207,11 @@ class SqliteIngestionCache:
                     self._db.execute('INSERT OR REPLACE INTO generation_sources VALUES(?,?,?,?,?)',
                                      (self.generation, *row))
 
+    def has_published_generation(self):
+        with self._lock:
+            return self._db.execute("""SELECT 1 FROM schema_meta m JOIN index_jobs j
+                ON j.job_id=m.value WHERE m.key='active_job' AND j.state='published'""").fetchone() is not None
+
     def source_ids(self):
         with self._lock:
             return tuple(r[0] for r in self._db.execute(
@@ -508,7 +513,17 @@ def indexing_progress(path):
         if job is None:
             return {}
         result = dict(job)
-        result['stages'] = [dict(row) for row in db.execute('SELECT * FROM index_stages WHERE job_id=?', (job['job_id'],))]
+        stored = {row['stage']: dict(row) for row in db.execute(
+            'SELECT * FROM index_stages WHERE job_id=?', (job['job_id'],))}
+        if 'publish' not in stored and job['state'] == 'published':
+            stored['publish'] = dict(stage='publish', total_items=1, completed_items=1,
+                                     failed_items=0, degraded_items=0, state='complete')
+        result['stages'] = list(stored.values()) + [
+            dict(stage=name, total_items=0, completed_items=0,
+                 failed_items=0, degraded_items=0, state='pending')
+            for name in ('sources', 'projection', 'exact', 'graph', 'embedding', 'sparse', 'publish')
+            if name not in stored
+        ]
         return result
     finally:
         db.close()
@@ -556,8 +571,18 @@ def candidate_publication(cache_root, runtime):
             # separate transactions. Retain a prepared intent across any failure
             # in that gap so GC cannot discard a possibly published generation.
             with db:
-                db.execute("INSERT OR REPLACE INTO publication_intents VALUES(?,?,'prepared')", (job_id, time.time()))
-            yield
+                now = time.time()
+                db.execute("INSERT OR REPLACE INTO publication_intents VALUES(?,?,'prepared')", (job_id, now))
+                db.execute("INSERT OR REPLACE INTO index_stages VALUES(?, 'publish', 1, 0, 0, 0, 'running', ?)",
+                           (job_id, now))
+                db.execute("UPDATE index_jobs SET active_stage='publish' WHERE job_id=?", (job_id,))
+            try:
+                yield
+            except BaseException:
+                with db:
+                    db.execute("UPDATE index_stages SET state='failed',failed_items=1,updated_at=? WHERE job_id=? AND stage='publish'",
+                               (time.time(), job_id))
+                raise
             with db:
                 current = db.execute("SELECT value FROM schema_meta WHERE key='active_job'").fetchone()
                 if current and current[0] != job_id:
@@ -566,6 +591,8 @@ def candidate_publication(cache_root, runtime):
                 db.execute("UPDATE index_jobs SET state='published',updated_at=? WHERE job_id=? AND fence=?",
                            (time.time(), job_id, fence))
                 db.execute("UPDATE publication_intents SET state='committed' WHERE job_id=?", (job_id,))
+                db.execute("UPDATE index_stages SET state='complete',completed_items=1,updated_at=? WHERE job_id=? AND stage='publish'",
+                           (time.time(), job_id))
         finally:
             db.close()
 

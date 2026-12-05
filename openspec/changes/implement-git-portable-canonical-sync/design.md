@@ -51,3 +51,11 @@ A staging job owns its newly allocated private proposal directory until it
 returns a complete proposal. A handled staging failure removes that directory
 without touching other proposals. Restart sweeping and proposal retention are
 separate work.
+
+Warm refresh retains a bounded private receipt of compatible source/vector
+keys and checked-context records. It verifies all referenced bytes without
+re-parsing shard records. A missing required compatible cache record falls
+back to the full spool. The receipt is never an explicit restore input.
+Permissive partial exports append validated coverage counts to the root.
+Temporary verification work carries an owner lock so the next spool can
+safely reap abandoned work without touching live readers.

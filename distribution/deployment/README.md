@@ -617,7 +617,7 @@ indexer continues. `/health/ready` retains the consistency gate. Use
 required before continuing. A live process with failed indexing stays live;
 inspect `/api/v1/indexing-status` and logs for indexing failures.
 
-A zero-byte image is recorded as `invalid_media` before embedding. The kit's
+An empty or corrupt image is recorded as `invalid_media` before embedding. The kit's
 permissive indexing default can publish the other sources. Use
 `platform-index-failures` to locate the skipped file and update the index after
 repair. Strict completeness blocks publication when one of these sources fails.
@@ -627,6 +627,13 @@ limit up to 8192 MiB when the 2048 MiB default is insufficient. Use the same
 limit when restoring. The default shard size stays 8 MiB.
 `PI_OPERATOR_APPROVAL_TTL_SECONDS` sets the lifetime for browser publication
 grants and defaults to 86400 seconds. The generic approval lifetime is separate.
+
+Windows setup writes its probe result as a candidate. The active
+`accelerator/plan.json` changes after Compose accepts the selection. If
+replacement startup fails while a plan was active, the launcher attempts to
+reapply that plan. Automatic measurement is skipped while production is
+running. The short asset cache and process creation identity apply to Windows
+PowerShell 5.1 and PowerShell 7. See the [native GPU recovery guide](WINDOWS_NATIVE_GPU_RECOVERY.md).
 
 ## Enterprise certificate trust
 

@@ -4,11 +4,47 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestScanCarriesGitIgnoreDecisionsWithoutDroppingPrivateMirrorInputs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git is unavailable")
+	}
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		output, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git: %v: %s", err, output)
+		}
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init")
+	write("tracked.md", "tracked")
+	git("add", "tracked.md")
+	write(".gitignore", "*.md")
+	write("ignored.md", "explicit inbox may still want these bytes")
+	manifest, err := scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.VCS["index_ignored"] != `["ignored.md"]` {
+		t.Fatalf("wrong Git ignore metadata: %s", manifest.VCS["index_ignored"])
+	}
+	if _, ok := manifest.Files["ignored.md"]; !ok {
+		t.Fatal("missing mirror input")
+	}
+}
 
 func TestScanIncremental(t *testing.T) {
 	root := t.TempDir()

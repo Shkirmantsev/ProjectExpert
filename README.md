@@ -165,10 +165,16 @@ alternatives and Windows commands.
 
 Make startup allows isolated file errors by default. Successfully indexed sources
 remain available to local search and MCP. **Local index** and `/api/v1/indexing-status` show
-indexed and skipped counts. Zero-byte images are listed as invalid media before
-embedding. Model, configuration, and integrity failures still
-block publication. Git export requires zero skips. See
+indexed and skipped counts. Empty and malformed images are listed as invalid
+media before embedding. Model, configuration, and integrity failures still
+block candidate publication. In permissive mode, safe Git export can include
+the successfully indexed sources and records the skipped count. See
 [source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md).
+
+During an update, browser and MCP semantic search can continue from the last
+published index of the same checkout while retrieval policy remains compatible.
+Results identify the previous index. A branch switch, changed confidentiality
+policy or explicit version request can require the new index to finish.
 
 For managed workspaces, scheduled runtime backups keep one verified copy by
 default and run at most once per 24 hours when the published generation changes.

@@ -119,18 +119,23 @@ def _index_dense_generation(runtime, active, *, restore_only=False):
         dense.select_generation(generation)
         if (Path(dense.index_path).is_file() and Path(dense.key_sidecar_path).is_file()
                 and dense.is_compatible_with(embedding_profile_hash=profile_hash, source_generation=generation)):
-            vectors = {}
+            samples = []
+            valid_count = 0
+            sample_stride = max(1, (len(active) + 63) // 64)
             for start in range(0, len(active), 256):
                 batch = active[start:start + 256]
                 records = runtime.vector_record_store.get_many([chunk.chunk_id for chunk in batch], profile_hash)
                 for chunk in batch:
                     vector = semantic.compatible_cached_vector(chunk, records.get(chunk.chunk_id))
-                    if vector is not None:
-                        vectors[chunk.chunk_id] = vector
-                if len(vectors) != start + len(batch):
+                    if vector is None:
+                        break
+                    if valid_count % sample_stride == 0:
+                        samples.append(vector)
+                    valid_count += 1
+                if valid_count != start + len(batch):
                     break
-            if len(vectors) == len(active) and dense.load_generation(
-                generation, vectors=vectors,
+            if valid_count == len(active) and dense.load_generation(
+                generation, samples=samples,
                 metadata={chunk.chunk_id: chunk.metadata for chunk in active},
             ):
                 count = len(active)
@@ -195,6 +200,9 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
                 source_bytes += path.stat().st_size
             except OSError:
                 pass  # The parser reports missing/unreadable sources precisely.
+        from pi_platform.adapters.fs.owned_job_directory import reap_owned_job_directories
+        reap_owned_job_directories(Path(cache_root) / 'portable-work', 'portable-')
+        reap_owned_job_directories(Path(cache_root) / 'checkpoints', '.export-')
         disk = shutil.disk_usage(cache_root)
         reserve = max(64 * 1024 * 1024, source_bytes * 2, int(disk.total * 0.01))
         if disk.free < reserve:
@@ -205,19 +213,24 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
             cache.import_legacy(Path(cache_root) / 'ingestion.json')
             from contextlib import ExitStack
             from pi_platform.adapters.sync.portable_format import ROOT
-            from pi_platform.adapters.sync.portable_snapshot_reader import verified_snapshot
+            from pi_platform.adapters.sync.portable_import_receipt import PortableImportSession, persist_receipt
+            receipt = None
             with ExitStack() as snapshots:
                 portable_root = Path(target) / 'project-knowledge'
                 from pi_platform.adapters.sync.portable_format import PortableSnapshotError
                 plan, rejected = None, False
                 try:
                     if (portable_root / ROOT).exists():
-                        plan = snapshots.enter_context(verified_snapshot(portable_root, cache_root))
+                        plan = PortableImportSession(snapshots, portable_root, cache_root,
+                            allow_reuse=not restore_only and cache.has_published_generation())
                 except (PortableSnapshotError, OSError):
                     if restore_only:
                         raise RestoreRequiresReindex('Portable snapshot rejected; reindex required') from None
                     rejected = True
                 runtime = _index_repository(**arguments, durable_cache=cache, portable_plan=plan, skip_portable=rejected)
+                if plan is not None:
+                    receipt = plan.prepare_receipt()
+            persist_receipt(cache_root, receipt)
             cache.assert_fence()
             cache.finish('ready')
             return runtime
@@ -248,11 +261,6 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
     def progress(stage, total, completed=0, failed=0, degraded=0, state='running'):
         if durable_cache is not None:
             durable_cache.stage(stage, total, completed, failed, degraded, state=state)
-    from pi_platform.adapters.sync.portable_format import ROOT as PORTABLE_ROOT
-    from pi_platform.adapters.orchestration.knowledge_sync import KnowledgeSyncCoordinator
-    portable = (KnowledgeSyncCoordinator(target, cache_root).settings()['share_enabled']
-                or (target / 'project-knowledge' / PORTABLE_ROOT).exists()
-                or os.environ.get('PI_PORTABLE_EXPORT', 'off') in {'review', 'approved-auto'})
     active_source_ids = {'repo:' + e.path for e in inventory.entries}
     for sid in cache.source_ids():
         if sid.startswith('repo:') and sid not in active_source_ids:
@@ -304,22 +312,29 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                               sourcePath=entry.path, policy=entry.policy or None,
                               extensions={"portable_identity": "v2"}),
         ))
-    from pi_platform.adapters.sync.portable_media import pipeline_key as source_pipeline_key, persist_image, IMAGE_PROJECTION
+    from pi_platform.adapters.sync.portable_media import pipeline_key as source_pipeline_key, persist_image, validate_image, IMAGE_PROJECTION
     media_sources = [Source(id='repo:' + e.path, uri=str(target / e.path), family='image', contentHash=e.content_hash,
         metadata=Metadata(documentId='repo:' + e.path, version='0.1.0', language='und', sourcePath=e.path,
                           policy=e.policy or None, extensions={'portable_identity': 'v2', 'media': 'image'}))
         for e in image_entries]
     eligible = len(sources) + len(media_sources)
     portable_import = {'state': 'rejected-snapshot'} if skip_portable else {}
+    locally_selected = set()
     if durable_cache is not None:
         from pi_platform.core.canonical.content_address import content_address
         from pi_platform.core.canonical.value_types import to_canonical_json
-        cache.select_sources((source.id, source.contentHash,
+        selected = [(source.id, source.contentHash,
             content_address(to_canonical_json(source.metadata).decode()), source_pipeline_key(source, driver))
-            for source in [*sources, *media_sources])
-        if portable and not skip_portable:
+            for source in [*sources, *media_sources]]
+        cache.select_sources(selected)
+        locally_selected = set(cache.source_ids())
+        if portable_plan is not None:
             from pi_platform.adapters.sync.portable_snapshot_importer import import_sources
-            portable_import = import_sources(target, cache_root, cache, [*sources, *media_sources], driver, plan=portable_plan)
+            if portable_plan.sources_already_present(selected, locally_selected):
+                portable_import = portable_plan.reused_source_report(selected)
+            else:
+                portable_import = import_sources(target, cache_root, cache, [*sources, *media_sources], driver,
+                                                 plan=portable_plan.full_plan())
     progress('sources', len(sources) + len(media_sources), len(cache.source_ids()))
     pdf_admission = {}
     try:
@@ -369,9 +384,21 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         empty_digest = hashlib.sha256(b'').hexdigest()
         media_supported = config.embedding_model in {'gemma', 'gemma-torch'}
         rejected_media = set()
+        invalid_images = set()
+        if media_supported:
+            from concurrent.futures import ThreadPoolExecutor
+            pending = [source for source in media_sources
+                       if source.contentHash != empty_digest and source.id not in locally_selected]
+            if pending:
+                with ThreadPoolExecutor(max_workers=min(4, driver.parse_workers)) as pool:
+                    for source, valid in zip(pending, pool.map(validate_image, (source.uri for source in pending))):
+                        if not valid:
+                            invalid_images.add(source.id)
         for source in media_sources:
             if source.contentHash == empty_digest:
                 category, message = 'invalid_media', 'Image file is empty'
+            elif source.id in invalid_images:
+                category, message = 'invalid_media', 'Image data is corrupt or unsupported'
             elif not media_supported:
                 category, message = 'unsupported_modality', 'Image embeddings require the Gemma binding'
             else:
@@ -471,8 +498,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
     if portable_plan is not None:
         from pi_platform.adapters.sync.checked_context import context_chunks
         from pi_platform.adapters.sync.safe_export_projector import source_reviews
-        context_db, _ = portable_plan
-        for cid, body in context_chunks(context_db, existing_sources=cache.source_ids(),
+        for cid, body in context_chunks(portable_plan.contexts(), existing_sources=cache.source_ids(),
                 inventory={entry.path: entry for entry in inventory.entries}, reviews=source_reviews(cache_root)):
             text = body['text']; text_hash = body['textHash']
             meta = {'documentId': 'checked-context:' + cid, 'sourcePath': body['path'], 'version':'0.1.0', 'language':'und',
@@ -583,9 +609,9 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             lambda completed, total: progress('embedding', total, completed,
                 state='complete' if completed == total else 'running'))
     imported_vectors = 0
-    if durable_cache is not None and portable and not skip_portable:
+    if portable_plan is not None and not portable_plan.vectors_already_present(runtime, active):
         from pi_platform.adapters.sync.portable_snapshot_importer import import_vectors
-        imported_vectors = import_vectors(target, cache_root, runtime, active, plan=portable_plan)
+        imported_vectors = import_vectors(target, cache_root, runtime, active, plan=portable_plan.full_plan())
     assets_regenerated = 0
     if pdf_projections and not restore_only:
         from pi_platform.adapters.pdf.portable_assets import ensure_local_asset

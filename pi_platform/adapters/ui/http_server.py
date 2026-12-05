@@ -99,6 +99,8 @@ class UiHttpServer:
         self.token = configured_token or None
         self.static_root = Path(static_root) if static_root else STATIC_ROOT
         self._readiness = readiness or (lambda: False)
+        from .composition import PublishedRetrieval
+        self._published_search = isinstance(getattr(service, '_retrieval', None), PublishedRetrieval)
         self.openai_compat = openai_compat
         self.mcp_server = mcp_server
         self.skill_plane = skill_plane
@@ -262,7 +264,8 @@ def _build_handler(server: UiHttpServer) -> type[BaseHTTPRequestHandler]:
             try:
                 self._send(HTTPStatus.OK, fn())
             except RuntimeNotReadyError as exc:
-                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "runtime-not-ready", "detail": str(exc)})
+                detail = str(exc) if self._authorised() else "Project search is unavailable"
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "runtime-not-ready", "detail": detail})
             except UiOperationDenied as denied:
                 self._send(
                     HTTPStatus.FORBIDDEN,
@@ -295,6 +298,7 @@ def _build_handler(server: UiHttpServer) -> type[BaseHTTPRequestHandler]:
                     # without a bearer on any configured interface.
                     "local_owner_access": tokenless_admin,
                     "admin_access": admin,
+                    "access_mode": "open-admin" if tokenless_admin else "administrator" if admin else "viewer",
                 })
                 return
             if path.startswith("/v1/") and server.openai_compat is not None:
@@ -374,7 +378,7 @@ def _build_handler(server: UiHttpServer) -> type[BaseHTTPRequestHandler]:
                 if self.headers.get("X-ProjectExpert-Chat"):
                     self._send(HTTPStatus.BAD_REQUEST, {"error": {"message": "Chat endpoint points back to ProjectExpert. Use a chat model server."}})
                     return
-                if not server._readiness():
+                if not server._published_search and not server._readiness():
                     self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "runtime-not-ready"})
                     return
                 payload = self._body()
@@ -602,7 +606,7 @@ def _viewer_index_status(status):
             "state": progress.get("state"),
             "active_stage": progress.get("active_stage"),
             "stages": [
-                {key: stage[key] for key in ("stage", "total_items", "completed_items", "failed_items") if key in stage}
+                {key: stage[key] for key in ("stage", "state", "total_items", "completed_items", "failed_items") if key in stage}
                 for stage in progress.get("stages", ())
             ],
         },
@@ -617,7 +621,8 @@ def _post_route(
     server: UiHttpServer, handler: BaseHTTPRequestHandler, path: str, body: dict
 ) -> Any:
     actor = handler._request_actor()
-    if path in _VIEWER_POST and path != "/api/v1/wiki" and not server._readiness():
+    uses_published_search = server._published_search and path in {"/api/v1/query", "/api/v1/retrieve"}
+    if path in _VIEWER_POST and path != "/api/v1/wiki" and not uses_published_search and not server._readiness():
         if not handler._authorised():
             raise RuntimeNotReadyError(ReadinessSnapshot(consistent=False, reason="Project search is unavailable"))
         readiness = getattr(server.service, "_readiness", None)
@@ -628,7 +633,7 @@ def _post_route(
                 text=str(body.get("text", "")), top_k=int(body.get("top_k", 10)), filters=body.get("filters"),
             ))
             return QueryResult(mode="RETRIEVAL", results=result.results,
-                               provenance=result.results, budget_used=result.budget_used)
+                               provenance=result.results, budget_used=result.budget_used, serving_version=result.serving_version)
         return server.service.query(
             actor,
             QueryRequest(

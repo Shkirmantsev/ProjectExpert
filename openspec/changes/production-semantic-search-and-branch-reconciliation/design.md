@@ -391,3 +391,8 @@ Plan §74 behaviour, and the actions the slices must implement:
 5. **Composition drift.** Two constructors could reappear. Mitigation:
    PR12 end-to-end test asserts UI and MCP answer identically for the
    same query/config (plan §27, §72).
+The publication handle captures runtime, version and retrieval policy identity
+in one read. Semantic requests recheck policy before returning evidence and
+require a compatible revision and branch for a stale response. The health
+gate continues to describe candidate freshness. Warm native ANN opens validate
+SQLite vectors in bounded slices and retain up to 64 samples for ANN checks.

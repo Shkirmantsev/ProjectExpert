@@ -194,6 +194,9 @@ func scanControlled(root string, stopped func() bool, omit ...string) (Manifest,
 	if err != nil {
 		return m, err
 	}
+	if err = setIndexGitPolicy(root, &m); err != nil {
+		return m, err
+	}
 	b, _ := json.Marshal(struct {
 		Files map[string]File
 		VCS   map[string]string
@@ -400,11 +403,21 @@ func syncRepoLocked(c Config, kit string) error {
 	if stopRequested(kit) {
 		return errStopRequested
 	}
-	// After starting the importer, let its atomic commit finish; stop reports
-	// pending at its deadline rather than terminating the publisher.
-	phase("transfer-and-commit", len(m.Files))
+	// Cancellation owns only the transfer. Commit is fenced separately once
+	// the archive has been sent and the receiver can start publication.
+	phase("transfer", len(m.Files))
 	args := []string{"--context", c.Context, "run", "--rm", "-i", "--network", "none", "--mount", "type=volume,src=" + c.Workspace + ",dst=/repo", "--entrypoint", "python", c.Image, "-m", "pi_platform.adapters.sync.workspace_importer", "--owner-uid", fmt.Sprint(c.UID), "--owner-gid", fmt.Sprint(c.GID)}
-	cmd := exec.Command("docker", args...)
+	transferCtx, cancelTransfer := context.WithCancel(context.Background())
+	defer cancelTransfer()
+	transferDone := make(chan struct{})
+	watcherDone := make(chan struct{})
+	transferring := true
+	defer func() {
+		if transferring {
+			close(transferDone)
+		}
+	}()
+	cmd := exec.CommandContext(transferCtx, "docker", args...)
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		return e
@@ -414,6 +427,22 @@ func syncRepoLocked(c Config, kit string) error {
 	if e = cmd.Start(); e != nil {
 		return e
 	}
+	go func() {
+		defer close(watcherDone)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-transferDone:
+				return
+			case <-ticker.C:
+				if stopRequested(kit) {
+					cancelTransfer()
+					return
+				}
+			}
+		}
+	}()
 	tw := tar.NewWriter(stdin)
 	data, _ := json.Marshal(m)
 	e = tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0600, Size: int64(len(data))})
@@ -447,9 +476,18 @@ func syncRepoLocked(c Config, kit string) error {
 		}
 		f.Close()
 	}
+	// Keep cancellation responsive during the pipe writes above. Join the
+	// watcher before entering commit so it cannot interrupt a valid publish.
+	close(transferDone)
+	transferring = false
+	<-watcherDone
 	closeErr := tw.Close()
 	stdin.Close()
+	phase("commit", len(m.Files))
 	waitErr := cmd.Wait()
+	if transferCtx.Err() != nil {
+		return errStopRequested
+	}
 	if e != nil {
 		return e
 	}

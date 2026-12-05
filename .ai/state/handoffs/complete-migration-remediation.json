@@ -1,0 +1,50 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Physical Windows and device performance, incremental backup format, and Podman support remain separate acceptance work"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Closed the reviewed stabilization fixes and prepared local commits for independent review"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-05T22:32:27+00:00",
+    "id": "complete-migration-remediation",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-05T23:14:29+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Close native startup, warm portable import, bad media and refresh availability regressions in source with tests and docs"
+    ],
+    "goal": "Complete reviewed migration fixes and verify the current branch for review",
+    "openspec_change": "recover-windows-native-gpu",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full final harness passed with 2186 tests run",
+      "Browser tests, seven PowerShell 7 fixtures, Linux Go tests and Windows amd64 Go compilation passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

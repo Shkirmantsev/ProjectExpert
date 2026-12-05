@@ -119,8 +119,8 @@ class DefaultKnowledgeReadiness(KnowledgeReadinessPort):
     def begin_refresh(self) -> None:
         """Mark a refresh as in progress; consumers see ``in_progress=True``.
 
-        The MCP server and any other server MUST refuse to serve
-        while a refresh is in flight.
+        Consumers that require current evidence remain gated while
+        the published-retrieval adapter can pin compatible search data.
         """
         self._in_progress = True
 

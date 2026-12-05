@@ -22,3 +22,13 @@ An empty supported image SHALL be recorded as an invalid media source before pro
 - **WHEN** the image is discovered with otherwise valid project sources
 - **THEN** it SHALL be classified as invalid media before embedding
 - **AND** permissive indexing SHALL publish with the skipped source recorded
+
+### Requirement: Invalid nonempty media is isolated before image inference
+
+Image container validation SHALL identify unsupported encodings, corrupt or truncated image data before sending a document embedding request. The source failure SHALL be reported without inventing image evidence. A failed runtime request SHALL retain its infrastructure error semantics.
+
+#### Scenario: An image queue contains a corrupt file next to a valid image
+
+- **WHEN** image bytes do not pass validation
+- **THEN** the corrupt file SHALL be recorded as invalid media
+- **AND** permissive completeness SHALL still allow the valid image and text to publish

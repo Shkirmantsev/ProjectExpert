@@ -55,9 +55,9 @@ def create(target: Path, stream):
     cache = target / '.project-intelligence-cache'
     project_id = 'proj-' + hashlib.sha256(str(target).lower().encode()).hexdigest()[:32]
     checkpoint_root = cache / 'checkpoints'
-    checkpoint_root.mkdir(parents=True, exist_ok=True)
-    path = Path(tempfile.mkdtemp(prefix='.export-', dir=checkpoint_root)) / 'snapshot'
-    try:
+    from ..fs.owned_job_directory import owned_job_directory
+    with owned_job_directory(checkpoint_root, '.export-') as temporary:
+        path = temporary / 'snapshot'
         with ProjectLock(project_id, root=cache / 'locks').acquire(timeout_seconds=120):
             with WorkspaceSyncFence(target).lease():
                 RuntimeCheckpointService(cache).create(path)
@@ -69,8 +69,6 @@ def create(target: Path, stream):
             'last_checkpoint': datetime.now(timezone.utc).isoformat(), 'error': None,
             'state': 'streamed-awaiting-host-verification',
         })
-    finally:
-        shutil.rmtree(path.parent, ignore_errors=True)
 
 
 def main():

@@ -2471,6 +2471,9 @@ def _bootstrap_and_index_target_locked(
     from ..adapters.orchestration.managed_runtime import apply_selection
     managed_execution = apply_selection(cache_root, initial_config.embedding_model, initial_config.embedding_device)
 
+    from ..core.sync.version_monitor import retrieval_policy_identity
+    published_policy = retrieval_policy_identity(target, cache_root)
+    publication_epoch = readiness.configuration_epoch
     before = read_project_version(target, cache_root=cache_root)
     transient_readiness = DefaultKnowledgeReadiness()
     hydrate_report = hydrate_and_reconcile_target(
@@ -2562,7 +2565,7 @@ def _bootstrap_and_index_target_locked(
         discovery.persist(merged_inv, inv_path)
         if service is not None:
             from ..adapters.ui.composition import publish_runtime
-            publish_runtime(service, runtime)
+            publish_runtime(service, runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
             service._published_version = active_ver
     readiness.record_hydrate(hydrate_report)
     readiness.record_reconcile(
@@ -2639,13 +2642,16 @@ def _bootstrap_and_index_target_locked(
                         RuntimeSnapshotService(cache_root=cache_root).commit(
                             active=active_ver, manifest=manifest_snap, source=source_snap)
                         if service is not None:
+                            service._retrieval.publish(runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
                             service._published_version = active_ver
         except ApprovalRejected as exc:
             portable_export = {"state": "approval-expired" if exc.reason == "expired" else "failed"}
         except Exception:
             # Query publication already succeeded; export status is independent.
-            portable_export = {"state": "blocked-by-skips" if runtime.extra.get("source_coverage", {}).get("skipped") else "failed",
-                               "error": "Safe export requires a complete index and operator authorization"}
+            blocked = (os.environ.get('PI_INDEX_REQUIRE_COMPLETE', '1') != '0'
+                       and runtime.extra.get("source_coverage", {}).get("skipped"))
+            portable_export = {"state": "blocked-by-skips" if blocked else "failed",
+                               "error": "Safe export requires a current published generation and operator authorization"}
     runtime.extra["portable_export"] = portable_export
     return {
         "source_parse_hits": runtime.extra.get("source_parse_hits", 0),

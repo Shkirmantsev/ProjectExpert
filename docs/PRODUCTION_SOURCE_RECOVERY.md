@@ -175,9 +175,8 @@ asset pack. Passing software fixtures is not certification of these external gat
 Rollback keeps the prior image/kit, restores reviewed private policy and reindexes
 affected sources; no rollback deletes source files, SQLite/WAL, volumes or Git history.
 
-An empty supported image is reported as `invalid_media` before embedding.
+An empty or malformed supported image is reported as `invalid_media` before embedding.
 With permissive indexing, other sources can still publish. With strict
 completeness, replace or remove the empty input and update the index. The
-indexer does not write an image vector for the empty file. This check is
-specific to zero-byte images. Nonempty malformed media and model transport
-errors follow their existing paths.
+indexer omits invalid pixels from the image embedding batch. Model transport
+failures still fail the candidate when the runtime cannot return valid vectors.

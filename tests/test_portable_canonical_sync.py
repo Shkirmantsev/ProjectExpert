@@ -86,7 +86,7 @@ class PortableProductionTests(unittest.TestCase):
         git(self.base, 'clone', str(self.root), str(clone))
         return clone
 
-    def test_partial_local_index_embeds_good_sources_but_cannot_be_exported(self):
+    def test_partial_local_index_exports_only_successful_sources_when_enabled(self):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
         from pi_platform.core.ingest.failures import CandidateIndexingError
 
@@ -106,6 +106,14 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(sources['state'], 'complete_with_skips')
         with self.assertRaisesRegex(PortableSnapshotError, 'skipped sources'):
             self.stage()
+        with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+            staged = self.stage(vectors=True)
+            self.assertFalse(staged['completeForLocalIndex'])
+            self.assertEqual(staged['sourceCoverage'], {'eligible': 3, 'indexed': 2, 'skipped': 1})
+            self.assertTrue(self.publish(staged)['published'])
+        with verified_snapshot(self.root / 'project-knowledge', self.cache()) as (db, report):
+            self.assertEqual(report['sourceCoverage'], staged['sourceCoverage'])
+            self.assertIsNone(db.execute("SELECT id FROM records WHERE kind='source' AND id='repo:legacy.sql'").fetchone())
 
         legacy.write_text("select 'Grüße';", encoding='utf-8')
         repaired = self.build()
@@ -369,6 +377,24 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(warm.extra['portable_import']['reusedLocalSources'], 2)
         self.assertEqual(warm.extra['portable_import']['importedVectors'], 0)
 
+    def test_verified_portable_receipt_avoids_spooling_and_detects_corrupt_shard(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        self.publish_runtime(self.build())
+        from pi_platform.adapters.sync.portable_snapshot_reader import read_snapshot
+        with patch('pi_platform.adapters.sync.portable_snapshot_reader.read_snapshot',
+                   wraps=read_snapshot) as scan:
+            (self.root / 'shipping.md').write_text('# Shipping\nAn updated dispatch process\n')
+            refreshed = self.build()
+            self.assertEqual(scan.call_count, 0)
+            self.assertEqual(refreshed.extra['portable_import']['importedSources'], 0)
+            self.assertEqual(refreshed.extra['indexing_report'].embedded_count, 1)
+            shard = next((self.root / 'project-knowledge/objects').rglob('*.jsonl'))
+            shard.write_bytes(shard.read_bytes() + b'corrupt')
+            rejected = self.build()
+            self.assertEqual(rejected.extra['portable_import']['state'], 'rejected-snapshot')
+            self.assertEqual(scan.call_count, 0)
+
     def test_production_source_parser_admits_parallel_workers(self):
         import threading
         from pi_platform.adapters.markdown.markdown_adapter import MarkdownAdapter
@@ -551,6 +577,25 @@ class PortableProductionTests(unittest.TestCase):
 
 
 class PortableFormatTests(unittest.TestCase):
+    def test_spool_reaps_only_owned_abandoned_temporary_directories(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run([sys.executable, '-c', (
+                'import os,sys; from pi_platform.adapters.sync.portable_format import spool; '
+                'job=spool(sys.argv[1]); job.__enter__(); os._exit(0)'
+            ), temp], check=True)
+            abandoned, = root.glob('portable-*')
+            legacy = root / 'portable-legacy'
+            legacy.mkdir()
+            with spool(root):
+                self.assertFalse(abandoned.exists())
+                self.assertTrue(legacy.is_dir())
+                live, = (path for path in root.glob('portable-*') if path != legacy)
+                with spool(root):
+                    self.assertTrue(live.is_dir())
+
     def test_segmented_pages_size_bounds_hashes_and_determinism(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

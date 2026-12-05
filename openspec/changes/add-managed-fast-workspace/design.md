@@ -50,3 +50,9 @@ engine generation probe. Probe cadence and the checkpoint interval are
 independent. Schedule cancellation reaches the backup child and hashing before
 rename. A successful checkpoint is recorded before retention prunes older
 verified backups. Incremental checkpoint payloads are future work.
+
+The sender cancels its helper during the archive transfer and joins the
+cancellation watcher before handing the receiver a complete archive. The
+receiver's existing content verification and commit fence protect publication.
+The host also records Git-ignored mirror paths so the application can omit them
+from ordinary discovery while honoring explicitly configured private inboxes.

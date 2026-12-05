@@ -242,3 +242,17 @@ supervisor separately schedules verified host checkpoints using its persisted
 last successful backup. A scheduled checkpoint is a private full recovery
 artifact, while a Git snapshot contains filtered portable records.
 Zero-byte image inputs are attributed to the source stage before inference.
+
+## Candidate activation and search continuity
+
+The Windows launcher probes into a candidate plan and atomically records it
+after Compose accepts the selection. Native stop matches the saved PID,
+executable and creation file-time, including runtimes in per-user Vulkan and
+CUDA asset caches. The managed workspace distinguishes interruptible transfer
+from fenced commit.
+
+HTTP retrieval and MCP semantic search pin one published runtime. While an
+update runs, the same checkout may still use the previous runtime with a
+stale marker. A changed retrieval policy or an exact-version request while
+refreshing requires a compatible publication. Stage status includes pending
+work and publishing. See the [readiness contract](../interfaces/runtime-readiness.md).

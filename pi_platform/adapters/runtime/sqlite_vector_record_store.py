@@ -22,6 +22,7 @@ from contextlib import contextmanager, closing
 import array
 import datetime as _dt
 import sqlite3
+import sys
 from typing import Callable, Iterable, Mapping, Sequence
 
 from pi_platform.ports.runtime.vector_record_store import (
@@ -62,7 +63,10 @@ def encode_vector_payload(
         raise VectorRecordStoreError(
             f"unsupported vector dtype {dtype!r}; use 'f' or 'd'"
         ) from None
-    return array.array(typecode, vector).tobytes()
+    values = array.array(typecode, vector)
+    if sys.byteorder != "little":
+        values.byteswap()
+    return values.tobytes()
 
 
 def decode_vector_payload(blob: bytes, *, dtype: str = "f") -> list[float]:
@@ -81,6 +85,8 @@ def decode_vector_payload(blob: bytes, *, dtype: str = "f") -> list[float]:
             f"{_width} for dtype {dtype!r}"
         )
     values.frombytes(blob)
+    if sys.byteorder != "little":
+        values.byteswap()
     return list(values)
 
 

@@ -113,3 +113,13 @@ Given generation G-A for branch A and the active branch becomes A again
 When the platform activates the dense index
 Then G-A is reused if its metadata is still valid
 And no vectors are recomputed
+
+### Requirement: A native warm open bounds transient vector memory
+
+The native ANN reader SHALL compare key membership and validate authoritative vectors in bounded batches. It SHALL keep only a bounded sample for ANN query validation and SHALL not retain a duplicate corpus of decoded vectors after opening the native generation.
+
+#### Scenario: Opening a previously published compatible native index
+
+- **WHEN** the vector records and saved native index are compatible
+- **THEN** warm open SHALL preserve the saved index and avoid document inference
+- **AND** the serving ANN SHALL retain no duplicate Python vector corpus

@@ -7,7 +7,6 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
-import tempfile
 
 ROOT = 'manifests/portable-v2.json'
 SCHEMA = 'portable/v2'
@@ -107,9 +106,9 @@ def decode(raw):
 
 @contextmanager
 def spool(directory):
-    Path(directory).mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='portable-', dir=directory) as name:
-        db = sqlite3.connect(Path(name) / 'records.sqlite')
+    from ..fs.owned_job_directory import owned_job_directory
+    with owned_job_directory(directory, 'portable-') as name:
+        db = sqlite3.connect(name / 'records.sqlite')
         try:
             db.execute('PRAGMA temp_store=FILE')
             db.execute('CREATE TABLE records(kind TEXT,id TEXT,bucket TEXT,body BLOB,PRIMARY KEY(kind,id))')
@@ -128,7 +127,7 @@ def add_record(db, kind, identity, body):
         raise PortableSnapshotError('Duplicate portable record identity') from exc
 
 
-def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, scope=None):
+def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, scope=None, source_coverage=None):
     """Disk-backed ordering; immutable hashed shards/pages; root installed last.
 
     Prefix buckets are segmented deterministically at record boundaries. Replacing
@@ -217,6 +216,8 @@ def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MA
     body = {'schema': SCHEMA, 'fileCap': cap, 'records': count, 'children': refs}
     if scope is not None:
         body['scope'] = scope
+    if source_coverage is not None:
+        body['sourceCoverage'] = source_coverage
     body['snapshotId'] = sha(encode(body))
     raw = encode(body)
     if len(raw) > cap or total + len(raw) > max_total or files + 1 > max_files:
@@ -230,6 +231,7 @@ def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MA
 
 
 def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, root_raw=None):
+    """Read into a spool, or verify bytes only for a prior validated admission receipt."""
     root = Path(root)
     body = decode(root_raw if root_raw is not None else read_bounded(confined(root, ROOT), cap))
     if not isinstance(body, dict):
@@ -269,7 +271,25 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
         if files > max_files:
             raise PortableSnapshotError('Portable file budget exceeded')
         try:
-            raw = read_bounded(confined(root, relative), cap)
+            path = confined(root, relative)
+            if db is None and kind == 'shard':
+                digest = hashlib.sha256()
+                size = 0
+                with path.open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        size += len(block)
+                        if size > cap:
+                            raise PortableSnapshotError('Oversized portable file')
+                        digest.update(block)
+                total += size
+                if total > max_total or size != desc.get('bytes') or digest.hexdigest() != desc['sha256']:
+                    raise PortableSnapshotError(f'Portable checksum/size/budget mismatch: {relative}')
+                count = desc.get('records')
+                if type(count) is not int or count < 0:
+                    raise PortableSnapshotError('Invalid portable shard count')
+                records += count
+                return
+            raw = read_bounded(path, cap)
         except OSError as exc:
             raise PortableSnapshotError(f'Missing portable file: {relative}') from exc
         total += len(raw)

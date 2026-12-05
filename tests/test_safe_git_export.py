@@ -33,7 +33,8 @@ class SafeExportTests(PortableProductionTests):
         def runtime(**kwargs):
             kwargs['embedding_alias'] = 'hashing'
             return build_production_retrieval_runtime(**kwargs)
-        (self.root / 'diagram.png').write_bytes(b'fixture pixels')
+        from PIL import Image
+        Image.new('RGB', (1, 1), 'green').save(self.root / 'diagram.png')
         with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch(
                 'pi_platform.core.orchestration.repository_indexing.build_production_retrieval_runtime', runtime):
             self.build()
@@ -186,7 +187,8 @@ class SafeExportTests(PortableProductionTests):
         self.assertNotIn('private detector failure', json.dumps(proposal))
 
     def test_checked_media_metadata_exports_without_opaque_pixel_vectors(self):
-        (self.root / 'screenshot.png').write_bytes(b'opaque compressed image')
+        from PIL import Image
+        Image.new('RGB', (1, 1), 'red').save(self.root / 'screenshot.png')
         git(self.root, 'add', 'screenshot.png')
         git(self.root, 'commit', '-m', 'image descriptor fixture')
         from pi_platform.core.orchestration.repository_indexing import build_production_retrieval_runtime
@@ -255,7 +257,8 @@ class SafeExportTests(PortableProductionTests):
         def runtime(**kwargs):
             kwargs['embedding_alias'] = 'hashing'
             return build_production_retrieval_runtime(**kwargs)
-        (self.root / 'diagram.png').write_bytes(b'fixture-image-pixels')
+        from PIL import Image
+        Image.new('RGB', (1, 1), 'blue').save(self.root / 'diagram.png')
         git(self.root, 'add', 'diagram.png')
         git(self.root, 'commit', '-m', 'image fixture')
         with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch(

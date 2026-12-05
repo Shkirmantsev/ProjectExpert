@@ -4,8 +4,27 @@ from .portable_format import encode, sha
 IMAGE_PROJECTION = 'gemma-image-v1'
 
 
+def validate_image(path):
+    """Check encoding and pixels before submitting an image to a model."""
+    from PIL import Image
+
+    # Failure to open the source is an I/O failure, separate from bad image bytes.
+    with open(path, 'rb') as stream:
+        try:
+            with Image.open(stream, formats=('JPEG', 'PNG', 'WEBP')) as image:
+                if Image.MAX_IMAGE_PIXELS is not None and image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                    return False
+                # Decode the image. Some formats accept a valid header even
+                # when the actual compressed pixel stream has been truncated.
+                image.load()
+        except (OSError, SyntaxError, ValueError,
+                Image.DecompressionBombError, Image.DecompressionBombWarning):
+            return False
+    return True
+
+
 def pipeline_key(source, driver):
-    return sha(encode({'mediaProjection': IMAGE_PROJECTION})) if source.family == 'image' else driver.pipeline_key(source)
+    return sha(encode({'mediaProjection': IMAGE_PROJECTION, 'validation': 'pillow-decode/v1'})) if source.family == 'image' else driver.pipeline_key(source)
 
 
 def image_descriptor(source):

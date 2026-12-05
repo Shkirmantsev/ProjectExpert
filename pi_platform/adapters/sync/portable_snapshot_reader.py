@@ -207,6 +207,14 @@ def verified_snapshot(knowledge_root, cache_root, *, root_raw=None):
             validate_records(db)
             if 'scope' not in report and db.execute("SELECT 1 FROM records WHERE kind='context' LIMIT 1").fetchone():
                 raise PortableSnapshotError('Checked context requires an explicit projection scope')
+            if 'sourceCoverage' in report:
+                coverage = report['sourceCoverage']
+                source_count, = db.execute("SELECT count(*) FROM records WHERE kind='source'").fetchone()
+                if (not isinstance(coverage, dict) or set(coverage) != {'eligible', 'indexed', 'skipped'}
+                        or any(type(value) is not int or value < 0 for value in coverage.values())
+                        or coverage['eligible'] != coverage['indexed'] + coverage['skipped']
+                        or coverage['skipped'] < 1 or source_count > coverage['indexed']):
+                    raise PortableSnapshotError('Invalid portable source coverage')
             if 'scope' in report:
                 scope = report['scope']
                 count = db.execute("SELECT count(*) FROM records WHERE kind='source'").fetchone()[0]

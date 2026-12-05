@@ -64,3 +64,23 @@ A handled staging failure SHALL remove its own incomplete private output while p
 - **WHEN** a private staging job fails after creating its output directory
 - **THEN** the incomplete proposal SHALL be removed
 - **AND** an earlier reviewable proposal SHALL remain available
+
+### Requirement: Warm indexing reuses verified portable admissions
+
+An ordinary refresh with compatible local source and vector records SHALL reuse a bounded private verification receipt for the same portable snapshot after verifying all referenced bytes. It SHALL preserve checked contexts subject to current policy. An explicit restore, missing required local record, changed snapshot or failed integrity check SHALL use the normal verification path or reject the snapshot.
+
+#### Scenario: An ordinary working-tree edit after a full import
+
+- **WHEN** a previously verified snapshot is unchanged and the refresh has compatible local records for its unchanged content
+- **THEN** the refresh SHALL reuse its portable admissions without rebuilding the complete SQLite verification spool
+- **AND** changed checked-out bytes SHALL still be detected even when the root manifest did not change
+
+### Requirement: Permissive Git export reports source coverage
+
+When incomplete indexing is explicitly permitted, an otherwise eligible published generation with isolated skipped sources MAY be exported. The snapshot SHALL record the published source coverage. Strict mode SHALL continue to reject a partial generation. Existing policy filtering and signed publication SHALL apply.
+
+#### Scenario: An eligible published generation skipped an invalid input
+
+- **WHEN** an administrator with an active approval exports in permissive mode
+- **THEN** only successfully indexed, shareable records are exported
+- **AND** the manifest identifies the eligible, indexed and skipped counts

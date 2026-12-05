@@ -21,10 +21,17 @@ def _active(db):
     row = db.execute("SELECT value FROM schema_meta WHERE key='active_job'").fetchone()
     if not row or db.execute('SELECT state FROM index_jobs WHERE job_id=?', row).fetchone() != ('published',):
         raise PortableSnapshotError('No published resumable generation to export')
-    stage = db.execute("SELECT failed_items FROM index_stages WHERE job_id=? AND stage='sources'", row).fetchone()
-    if stage and stage[0]:
-        raise PortableSnapshotError('Local index has skipped sources; resolve them and update the index before Git export')
+    if _partial_coverage(db, row[0]) and os.environ.get('PI_INDEX_REQUIRE_COMPLETE', '1') != '0':
+        raise PortableSnapshotError('Local index has skipped sources; strict Git export requires complete coverage')
     return row[0]
+
+
+def _partial_coverage(db, generation):
+    stage = db.execute("""SELECT total_items,completed_items,failed_items FROM index_stages
+        WHERE job_id=? AND stage='sources'""", (generation,)).fetchone()
+    if stage and stage[2]:
+        return dict(zip(('eligible', 'indexed', 'skipped'), stage))
+    return None
 
 
 def _sources(db, generation):
@@ -70,6 +77,7 @@ def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_t
             f'{(cache_root / "indexing-state.sqlite").as_uri()}?mode=ro', uri=True)) as production:
         production.execute('BEGIN')
         generation = _active(production)
+        coverage = _partial_coverage(production, generation)
         with spool(cache_root / 'portable-work') as db:
             from .safe_export_projector import project_sources
             reasons, unsupported = project_sources(db, production, generation, inventory, target, cache_root)
@@ -112,7 +120,7 @@ def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_t
             if include_vectors:
                 _export_vectors(db, cache_root)
             descriptor = write_snapshot(db, knowledge, cap=cap, max_total=maximum_total, max_files=maximum_files,
-                scope=({'kind': 'checked-context-and-complete-sources', 'policyVersion': 'safe-source-export/2',
+                source_coverage=coverage, scope=({'kind': 'checked-context-and-complete-sources', 'policyVersion': 'safe-source-export/2',
                        'exportedSourceCount': source_count, 'safeContextCount': context_count, 'completeForExportableScope': True}
                        if context_count else {'kind': 'eligible-sources-only', 'policyVersion': 'safe-source-export/1',
                        'exportedSourceCount': source_count, 'completeForExportableScope': True}))
@@ -126,7 +134,8 @@ def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_t
                 'generation': generation, 'version': version,
                 'inputVersion': input_version, 'sources': source_count, 'safeContextCount': context_count,
                 'excludedSources': [], 'excludedSourceCount': excluded_count,
-                'excludedReasonCounts': reasons, 'completeForLocalIndex': excluded_count == 0,
+                'excludedReasonCounts': reasons, 'completeForLocalIndex': excluded_count == 0 and coverage is None,
+                **({'sourceCoverage': coverage} if coverage else {}),
                 'completeForExportableScope': True, 'vectors': include_vectors,
                 'totalBytes': verified['totalBytes'], 'fileCount': verified['fileCount']}
     from pi_platform.core.canonical.durable_write import atomic_write_bytes
@@ -354,6 +363,8 @@ def publish_export(target, cache_root, staging_id, *, authorize):
             root_raw = read_bounded(confined(knowledge, ROOT))
             if proposal['snapshotId'] != report['snapshotId']:
                 raise PortableSnapshotError('Portable proposal identity mismatch')
+            if report.get('sourceCoverage') != _partial_coverage(production, _active(production)):
+                raise PortableSnapshotError('Portable proposal source coverage changed')
             _audit_retained_files(current, set(report['paths']), inventory, cache_root, records)
         authorize(report['snapshotId'])
         publication_version = _version(target)

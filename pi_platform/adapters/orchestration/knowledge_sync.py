@@ -94,7 +94,7 @@ class KnowledgeSyncCoordinator:
             include_vectors=settings['include_vectors'])
         return {k: v for k, v in result.items() if k in {
             'stagingId', 'snapshotId', 'sources', 'excludedSourceCount', 'excludedReasonCounts',
-            'completeForExportableScope', 'completeForLocalIndex', 'totalBytes', 'fileCount',
+            'completeForExportableScope', 'completeForLocalIndex', 'sourceCoverage', 'totalBytes', 'fileCount',
             'vectors', 'changedPaths', 'state', 'cleanupRequired', 'message', 'safeContextCount'}}
 
     def review_source(self, path, classification):
@@ -135,7 +135,7 @@ class KnowledgeSyncCoordinator:
                 or (snapshot_id is not None and value['snapshotId'] != snapshot_id)):
             raise ValueError('Review the current proposal before publishing')
         return {k: value[k] for k in ('stagingId', 'snapshotId', 'sources', 'excludedSourceCount',
-            'excludedReasonCounts', 'completeForExportableScope', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount') if k in value}
+            'excludedReasonCounts', 'completeForExportableScope', 'sourceCoverage', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount') if k in value}
 
     def proposal(self, staging_id):
         result = self.proposal_metadata(staging_id)
