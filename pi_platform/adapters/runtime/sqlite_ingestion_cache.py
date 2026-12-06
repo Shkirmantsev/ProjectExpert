@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS artifact_manifests(
  sha256 TEXT NOT NULL, expected_count INTEGER NOT NULL CHECK(expected_count>=0),
  state TEXT NOT NULL CHECK(state IN ('preparing','ready','invalid')),
  PRIMARY KEY(generation,artifact_name));
+CREATE TABLE IF NOT EXISTS index_embedding_lanes(
+ job_id TEXT PRIMARY KEY REFERENCES index_jobs(job_id) ON DELETE CASCADE,
+ metrics_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS index_stages(
  job_id TEXT NOT NULL REFERENCES index_jobs(job_id), stage TEXT NOT NULL,
  total_items INTEGER NOT NULL, completed_items INTEGER NOT NULL,
@@ -464,6 +467,11 @@ class SqliteIngestionCache:
             self._db.execute('UPDATE index_jobs SET active_stage=?,updated_at=? WHERE job_id=? AND fence=?',
                              (name, now, self.generation, self.fence))
 
+    def embedding_lanes(self, metrics):
+        with self._write():
+            self._db.execute('INSERT OR REPLACE INTO index_embedding_lanes VALUES(?,?)',
+                             (self.generation, json.dumps(metrics, sort_keys=True)))
+
     def finish(self, state):
         with self._write():
             self._assert_fence()
@@ -529,6 +537,11 @@ def indexing_progress(path):
         if 'publish' not in stored and job['state'] == 'published':
             stored['publish'] = dict(stage='publish', total_items=1, completed_items=1,
                                      failed_items=0, degraded_items=0, state='complete')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_embedding_lanes'").fetchone():
+            lanes = db.execute('SELECT metrics_json FROM index_embedding_lanes WHERE job_id=?',
+                               (job['job_id'],)).fetchone()
+            if lanes:
+                result['embedding_lanes'] = json.loads(lanes[0])
         result['stages'] = list(stored.values()) + [
             dict(stage=name, total_items=0, completed_items=0,
                  failed_items=0, degraded_items=0, state='pending')

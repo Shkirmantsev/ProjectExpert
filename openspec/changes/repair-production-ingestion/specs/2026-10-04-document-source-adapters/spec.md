@@ -44,3 +44,15 @@ candidate failure subject to the existing transient retry policy.
 - **WHEN** image inference rejects one source inside a mixed indexing batch
 - **THEN** successful neighboring vectors remain reusable
 - **AND** permissive publication excludes the failed source and records the cause
+
+### Requirement: Concurrent document parsing uses bounded admission
+
+When parallel parsing is enabled and CPU capacity allows it, the resumable
+indexer MUST admit isolated PDF workers and regular parsers concurrently.
+The groups MUST share a CPU token pool and stop scheduling after a fatal result.
+Report order MUST match source order.
+
+#### Scenario: PDF and Markdown enter a parallel candidate
+- **WHEN** both groups are eligible and a CPU slot is available for each
+- **THEN** the regular parser can finish while the PDF worker is active
+- **AND** a fatal error cancels pending work in both groups

@@ -147,3 +147,16 @@ corrupt media and physical inference remain outside this regression result.
   fixture runs only.
 - WSL2 physical write-allocation and VHDX compaction, Windows execution, and
   recovery from native host power loss are separate physical verification.
+
+## Parallel PDF and embedding evidence
+
+- Concurrent group tests verify overlap and shared cancellation. The isolated
+  PDF fixture tests cover resource admission, progress, and interrupted workers.
+- The coordinator test waits for a new vector to commit before the final
+  Markdown parser can finish. Dense insertion begins only after parsing.
+  The serial path yields the same generation and vector count.
+- Mixed adapter tests demonstrate packed text batches across a media request.
+  Semantic tests confirm media starts in the first window, result ordering
+  stays canonical, and final lane coverage and ETA are consistent.
+- Physical Windows CPU/GPU throughput, projector VRAM headroom, output parity,
+  and fallback remain unverified. Default projector placement is unchanged.

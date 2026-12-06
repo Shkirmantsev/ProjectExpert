@@ -158,6 +158,10 @@ def estimate_source_worker_peak(source):
         "node_lock": (64, 32 * 1024 * 1024),
         "openspec": (32, 16 * 1024 * 1024),
     }
+    if source.family == "office" and Path(source.uri).suffix.lower() in {".docx", ".pptx"}:
+        # The adapter bounds total expanded XML, independently of ZIP size.
+        from pi_platform.adapters.office.office_adapter import OfficeAdapter
+        estimates["office"] = (4, 8 * OfficeAdapter.max_xml_bytes)
     amplification, overhead = estimates.get(source.family, (None, None))
     if amplification is None:
         return None

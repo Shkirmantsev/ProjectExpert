@@ -34,6 +34,67 @@ class ResumableRepositoryTests(unittest.TestCase):
             inventory=inventory or RepositorySourceDiscovery().discover(self.root),
             previous_inventory=None, settings=RetrievalSettings())
 
+    def test_pdf_and_regular_parsing_overlap_and_share_cancellation(self):
+        from threading import Barrier
+        from types import SimpleNamespace
+        from pi_platform.core.orchestration import repository_indexing as indexing
+
+        barrier = Barrier(2)
+        regular_report = SimpleNamespace(error_category='internal_error')
+        pdf_report = SimpleNamespace(error_category=None)
+        regular_tokens = []
+
+        def regular(token):
+            regular_tokens.append(token)
+            barrier.wait(timeout=5)
+            return (regular_report,)
+
+        def pdf(token):
+            barrier.wait(timeout=5)
+            self.assertIs(token, regular_tokens[0])
+            self.assertTrue(token.event.wait(timeout=5))
+            return (pdf_report,)
+
+        self.assertEqual(indexing._parse_source_groups(regular, pdf), ((regular_report,), (pdf_report,)))
+
+    def test_document_embeddings_are_durable_before_the_last_parser_finishes(self):
+        from threading import Event
+        from pi_platform.adapters.markdown.markdown_adapter import MarkdownAdapter
+        from pi_platform.core.orchestration import repository_indexing as indexing
+        embedding_started = Event()
+        build = indexing.build_production_retrieval_runtime
+        parse = MarkdownAdapter.parse
+
+        def fake_runtime(**options):
+            runtime = build(**{**options, 'startup_profile': 'minimal', 'embedding_alias': 'hashing'})
+            prewarm = runtime.semantic_index_service.warm_document_vectors
+
+            def observe(chunks, **options):
+                self.assertEqual(runtime.dense_index.stats()['vectors'], 0)
+                count = prewarm(chunks, **options)
+                self.assertGreater(count, 0)
+                embedding_started.set()
+                return count
+
+            runtime.semantic_index_service.warm_document_vectors = observe
+            return runtime
+
+        def gated_parse(adapter, source, context):
+            if source.id == 'repo:billing.md':
+                self.assertTrue(embedding_started.wait(timeout=5))
+            return parse(adapter, source, context)
+
+        with patch.dict(os.environ, {'PI_STARTUP_PROFILE': 'production', 'PI_EMBEDDING_MODEL': 'gemma', 'PI_DENSE_INDEX': 'usearch'}), \
+                patch.object(indexing, 'build_production_retrieval_runtime', side_effect=fake_runtime), \
+                patch.object(MarkdownAdapter, 'parse', gated_parse), \
+                patch('pi_platform.adapters.runtime.host_resources.parse_worker_budget', return_value=2):
+            candidate = self.build()
+        self.assertGreater(candidate.extra['prewarmed_vectors'], 0)
+        serial = self.build()
+        self.assertEqual(candidate.extra['source_generation'], serial.extra['source_generation'])
+        self.assertEqual(candidate.extra['indexing_report'].expected_vector_count,
+                         serial.extra['indexing_report'].expected_vector_count)
+
     def test_fresh_fallback_defaults_build_resumable_without_flags(self):
         for key in ('PI_INDEX_ENGINE', 'PI_INDEX_PARALLEL', 'PI_EMBED_BATCHING'):
             os.environ.pop(key, None)

@@ -19,9 +19,45 @@ from pi_platform.core.canonical.value_types import Metadata, Source, KnowledgeSt
 from pi_platform.core.ingest.runtime_cache import InMemoryRuntimeCache
 from pi_platform.core.retrieval.semantic_index_service import ActiveChunk
 from pi_platform.core.sync.restore_contract import RestoreRequiresReindex
+from pi_platform.ports.ingest.pipeline_driver import CancellationToken
 from pi_platform.ports.ingest.source_adapter import SourceContentFamily
 from pi_platform.ports.retrieval.hybrid_retrieval import RetrievalHit
 from .retrieval_composition import build_production_retrieval_runtime
+
+
+class _SourceCancellation(CancellationToken):
+    def __init__(self):
+        from threading import Event
+        self.event = Event()
+
+    def cancel(self):
+        self.event.set()
+
+    def is_cancelled(self):
+        return self.event.is_set()
+
+
+def _parse_source_groups(regular, pdf, *, parallel=True, cancellation=None):
+    from concurrent.futures import ThreadPoolExecutor
+    token = cancellation if cancellation is not None else _SourceCancellation()
+
+    def run(group):
+        try:
+            reports = group(token)
+        except BaseException:
+            token.cancel()
+            raise
+        if any(report.error_category in {'configuration_error', 'internal_error', 'cancelled'} for report in reports):
+            token.cancel()
+        return reports
+
+    if not parallel:
+        reports = run(regular)
+        return reports, () if token.is_cancelled() else run(pdf)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='source-group') as workers:
+        pdf_job = workers.submit(run, pdf)
+        regular_job = workers.submit(run, regular)
+        return regular_job.result(), pdf_job.result()
 
 
 def _family(path):
@@ -339,8 +375,59 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 portable_import = import_sources(target, cache_root, cache, [*sources, *media_sources], driver,
                                                  plan=portable_plan.full_plan())
     progress('sources', len(sources) + len(media_sources), len(cache.source_ids()))
+    from pi_platform.ports.retrieval.reranker import RerankPolicy
+    rerank_policy = RerankPolicy(
+        enabled=config.reranking_enabled,
+        family=config.reranking_family,
+        top_n=config.reranking_top_n,
+        timeout_ms=config.reranking_timeout_ms,
+    )
+    def build_runtime():
+        return build_production_retrieval_runtime(
+            cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
+            startup_profile=config.startup_profile, device=config.embedding_device,
+            model_cache_dir=config.model_cache_dir,
+            prefer_real_usearch=config.dense_index == 'usearch',
+            rerank_policy=rerank_policy,
+        )
     pdf_admission = {}
+    runtime = warmup = None
+    cancellation = _SourceCancellation()
+    pdf_projection = None
+
+    def pdf_projector():
+        nonlocal pdf_projection
+        if pdf_projection is None:
+            from pi_platform.adapters.pdf.runtime_projection import PdfRuntimeProjection
+            pdf_projection = PdfRuntimeProjection(runtime.embedding_model.profile().model_id)
+        return pdf_projection
+
+    def prewarm_pdf_text(chunk, body):
+        # Assets remain on the media lane. Complete text-only projections have
+        # the same tokenizer and identity used for the finalized candidate.
+        if (body.get('metadata', {}).get('extensions', {}).get('pdf_asset')
+                or any(anchor.get('asset_id') for anchor in body.get('anchors', ()) if isinstance(anchor, dict))):
+            return None
+        return _project_pdf_chunk(chunk, body, pdf_projector(), cache_root, media_enabled=False)[0]
+
+    from contextlib import ExitStack
+    from pi_platform.core.retrieval.semantic_index_service import SemanticIndexServiceError
+    from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError
+    warmup_scope = ExitStack()
     try:
+        # Give portable vectors the first chance at their chunk identities.
+        # Other complete text projections can warm the managed endpoint.
+        if (parallel and not restore_only
+                and config.startup_profile == 'production' and config.embedding_model == 'gemma'
+                and sources):
+            from .document_embedding_warmup import DocumentEmbeddingWarmup
+            runtime = build_runtime()
+            portable_chunks = (portable_plan.vector_chunk_ids(runtime.embedding_profile_hash)
+                               if portable_plan is not None else ())
+            warmup = warmup_scope.enter_context(DocumentEmbeddingWarmup(
+                cache, runtime.semantic_index_service, cancellation, portable_chunks=portable_chunks,
+            ))
+        on_report = warmup.accept if warmup is not None else None
         if restore_only:
             missing = sum(cache.source_record(source.id) is None for source in sources)
             missing += sum(cache.source_record(source.id) is None for source in media_sources)
@@ -349,24 +436,42 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 raise RestoreRequiresReindex('Current source results are missing or incompatible; reindex required',
                     report={**portable_import, 'missingSources': missing})
             reports = ()
-        elif durable_cache is not None and int(os.environ.get('PI_PDF_WORKERS', '1')) > 1 and pdf_entries and config.docling_enabled:
+        elif (durable_cache is not None and pdf_entries and config.docling_enabled
+              and (parallel or int(os.environ.get('PI_PDF_WORKERS', '1')) > 1)):
             from pi_platform.adapters.pdf.process_sources import run_pdf_sources
             if pdf_db is not None:
                 pdf_db.commit()
                 pdf_db.close()
                 pdf_db = None
-            regular = driver.run_many([source for source in sources if source.family != 'pdf'], target)
-            fatal = any(report.error_category in {'configuration_error', 'internal_error', 'cancelled'} for report in regular)
-            pdf_reports = () if fatal else run_pdf_sources(
-                [source for source in sources if source.family == 'pdf'], target, cache=cache,
-                documents_db_path=cache_root / 'documents-v2.sqlite', asset_root=cache_root / 'document-assets',
-                embedding_model_id=settings.model_id,
-                pipeline_keys={source.id: driver.pipeline_key(source) for source in sources if source.family == 'pdf'},
-                resource_pool=driver.resource_pool, diagnostics=pdf_admission)
+            regular_sources = [source for source in sources if source.family != 'pdf']
+            pdf_sources = [source for source in sources if source.family == 'pdf']
+            pool = driver.resource_pool
+            concurrent = parallel and bool(regular_sources) and pool.capacity > 1
+            cpu_limit = pool.capacity - 1 if concurrent else pool.capacity
+            requested = int(os.environ.get('PI_PDF_WORKERS', '1'))
+            threads = min(cpu_limit, max(1, int(os.environ.get('PI_PDF_THREADS', '1'))))
+            pdf_cpu = min(requested, cpu_limit // threads) * threads
+            keys = {source.id: driver.pipeline_key(source) for source in pdf_sources}
+
+            def run_regular(token):
+                return driver.run_many(regular_sources, target, cancellation=token, on_report=on_report,
+                                       worker_limit=max(1, pool.capacity - pdf_cpu) if concurrent else None)
+
+            def run_pdf(token):
+                return run_pdf_sources(pdf_sources, target, cache=cache,
+                    documents_db_path=cache_root / 'documents-v2.sqlite', asset_root=cache_root / 'document-assets',
+                    embedding_model_id=settings.model_id, pipeline_keys=keys, resource_pool=pool,
+                    diagnostics=pdf_admission, cancellation=token, cpu_limit=cpu_limit,
+                    on_report=(lambda report: warmup.accept(report, project=prewarm_pdf_text)) if warmup else None)
+
+            regular, pdf_reports = _parse_source_groups(run_regular, run_pdf, parallel=concurrent, cancellation=cancellation)
             by_id = {report.source_id: report for report in (*regular, *pdf_reports)}
             reports = tuple(by_id[source.id] for source in sources if source.id in by_id)
         else:
-            reports = driver.run_many(sources, target)
+            reports = driver.run_many(sources, target, on_report=on_report, cancellation=cancellation)
+        if warmup is not None and not any(
+                report.error_category in {'configuration_error', 'internal_error', 'cancelled'} for report in reports):
+            warmup.finish()
         source_by_id = {source.id: source for source in sources}
         fatal = Counter()
         for report in reports:
@@ -427,7 +532,12 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             raise CandidateIndexingError(dict(fatal))
         if blocked:
             raise CandidateIndexingError(dict(Counter(f['category'] for f in failures)))
+    except SemanticIndexServiceError as exc:
+        if isinstance(exc.__cause__, EmbeddingEndpointError):
+            raise CandidateIndexingError({'transient': 1}) from exc
+        raise
     finally:
+        warmup_scope.close()
         if pdf_db is not None:
             pdf_db.commit()
             pdf_db.close()
@@ -563,21 +673,9 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         return exact, graph_expansion, graph_node_ids, sparse
 
     progress('projection', len(inventory.entries), len(inventory.entries), state='complete')
-    from pi_platform.ports.retrieval.reranker import RerankPolicy
-    rerank_policy = RerankPolicy(
-        enabled=config.reranking_enabled,
-        family=config.reranking_family,
-        top_n=config.reranking_top_n,
-        timeout_ms=config.reranking_timeout_ms,
-    )
     progress('embedding', len(active))
-    runtime = build_production_retrieval_runtime(
-        cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
-        startup_profile=config.startup_profile, device=config.embedding_device,
-        model_cache_dir=config.model_cache_dir,
-        prefer_real_usearch=config.dense_index == 'usearch', chunk_catalog=catalog,
-        rerank_policy=rerank_policy,
-    )
+    if runtime is None:
+        runtime = build_runtime()
     pdf_projections = {}
     # A production model must actually load, even for an empty repository.
     if config.startup_profile == 'production':
@@ -590,39 +688,19 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         pdf_chunk_ids = {chunk.chunk_id for chunk in active
                          if str(chunk.metadata.get('sourcePath', '')).lower().endswith('.pdf')}
         if pdf_chunk_ids:
-            from pi_platform.adapters.pdf.runtime_projection import PdfRuntimeProjection, PDF_RUNTIME_PROJECTION_VERSION
-            tokenizer_model = runtime.embedding_model.profile().model_id
-            projection = PdfRuntimeProjection(tokenizer_model)
+            projection = pdf_projector()
             projected = []
             for chunk in active:
                 if chunk.chunk_id not in pdf_chunk_ids:
                     projected.append(chunk)
                     continue
-                image_path = None
-                body = chunks_by_id[chunk.chunk_id]
-                descriptor = body.get('metadata', {}).get('extensions', {}).get('pdf_asset')
-                if config.embedding_model in {'gemma', 'gemma-torch'} and descriptor is None:
-                    image_path = _figure_image_path(body, cache_root)
-                segments = projection(body)
-                if not segments:
-                    raise RuntimeError(f"PDF projection produced no text for {chunk.chunk_id}")
-                # The projection policy participates in vector reuse, while
-                # canonical text, anchors and chunk identities stay unchanged.
-                projection_identity = {
-                    'version': PDF_RUNTIME_PROJECTION_VERSION,
-                    'aggregation': 'normalized-mean/v1', 'max_tokens': 512,
-                    'canonical_text_hash': chunk.retrieval_text_hash,
-                    'segments': segments,
-                    'image_hash': (descriptor['byteHash'] if descriptor and config.embedding_model in {'gemma', 'gemma-torch'}
-                                   else hashlib.sha256(Path(image_path).read_bytes()).hexdigest() if image_path else None),
-                }
-                from pi_platform.adapters.sync.portable_pdf_vectors import projection_hash as pdf_projection_hash
-                projection_hash = pdf_projection_hash(projection_identity)
-                pdf_projections[chunk.chunk_id] = projection_identity
-                projected.append(replace(chunk, embedding_segments=segments, image_path=image_path,
-                                         retrieval_text_hash=projection_hash))
+                candidate, identity = _project_pdf_chunk(chunk, chunks_by_id[chunk.chunk_id], projection, cache_root,
+                                                         media_enabled=config.embedding_model in {'gemma', 'gemma-torch'})
+                pdf_projections[chunk.chunk_id] = identity
+                projected.append(candidate)
             active = projected
     if durable_cache is not None:
+        runtime.semantic_index_service.set_lane_progress_callback(durable_cache.embedding_lanes)
         runtime.semantic_index_service.set_progress_callback(
             lambda completed, total: progress('embedding', total, completed,
                 state='complete' if completed == total else 'running'))
@@ -769,7 +847,29 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         'source_parse_misses': sum(any(stage.stage == 'parse' and not stage.cache_hit for stage in report.stages) for report in reports),
         'source_admission': driver.last_admission,
         'pdf_admission': pdf_admission,
+        'prewarmed_vectors': warmup.persisted if warmup is not None else 0,
     })
+
+
+def _project_pdf_chunk(chunk, body, projector, cache_root, *, media_enabled):
+    from pi_platform.adapters.pdf.runtime_projection import PDF_RUNTIME_PROJECTION_VERSION
+    from pi_platform.adapters.sync.portable_pdf_vectors import projection_hash
+
+    descriptor = body.get('metadata', {}).get('extensions', {}).get('pdf_asset')
+    image_path = _figure_image_path(body, cache_root) if media_enabled and descriptor is None else None
+    segments = projector(body)
+    if not segments:
+        raise RuntimeError(f"PDF projection produced no text for {chunk.chunk_id}")
+    image_hash = None
+    if media_enabled and descriptor:
+        image_hash = descriptor['byteHash']
+    elif image_path:
+        image_hash = hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
+    identity = {'version': PDF_RUNTIME_PROJECTION_VERSION, 'aggregation': 'normalized-mean/v1',
+                'max_tokens': 512, 'canonical_text_hash': chunk.retrieval_text_hash,
+                'segments': segments, 'image_hash': image_hash}
+    return replace(chunk, embedding_segments=segments, image_path=image_path,
+                   retrieval_text_hash=projection_hash(identity)), identity
 
 
 def _figure_image_path(body, cache_root):

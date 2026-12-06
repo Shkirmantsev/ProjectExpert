@@ -277,8 +277,11 @@ document.addEventListener("DOMContentLoaded", function () {
         embedding: 'Reusing or creating embeddings', sparse: 'Building keyword search', publish: 'Validating and publishing the index'};
       var stage = (progress.stages || []).find(function (item) { return item.stage === progress.active_stage; });
       if (progress.state === 'running' && stage) {
+        var lanes = stage.stage === 'embedding' ? progress.embedding_lanes : null;
         return (labels[stage.stage] || 'Building the index') +
           (stage.total_items ? ' · ' + stage.completed_items + ' / ' + stage.total_items : '') +
+          (lanes && lanes.media_total ? ' · Images ' + lanes.media_completed + ' / ' + lanes.media_total +
+            (lanes.image_eta_seconds === null ? '' : ' · about ' + Math.ceil(lanes.image_eta_seconds / 60) + ' min remaining for images') : '') +
           (sourceStage && sourceStage.failed_items ? ' · ' + sourceStage.failed_items + ' source errors' : '');
       }
       return progress.state === 'published' ? 'Finalizing the index and checking Git export…' : 'Preparing the workspace for indexing…';

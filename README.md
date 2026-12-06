@@ -178,6 +178,11 @@ retrieval policy remains compatible. Responses identify the serving generation
 and whether an update is in progress. Automatic refreshes coalesce rapid edits.
 Explicit reindexing starts immediately.
 
+With parallel indexing enabled, the isolated PDF worker and regular parsers
+can run together within the CPU budget. Managed GGUF can start creating text
+vectors while sources are still being read. Mixed jobs report image progress
+separately.
+
 For managed workspaces, scheduled runtime backups keep one verified copy by
 default and run at most once per 24 hours when the published generation changes.
 Runtime backups reuse verified content blocks on the host. Stable runtime files

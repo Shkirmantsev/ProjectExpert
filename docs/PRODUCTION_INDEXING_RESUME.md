@@ -88,9 +88,10 @@ capacity. A shared token pool bounds concurrent source tasks. Memory admission
 uses host/cgroup remaining memory and conservative source estimates; unknown or
 oversized sources run alone. These estimates do not enforce a hard RSS ceiling.
 Default stateless adapters use bounded threads; Java remains in crash-isolated
-subprocesses. PDF/Docling is serial by default. With `PI_INDEX_PARALLEL=1` and
-`PI_PDF_WORKERS>1`, spawned source workers construct their own SQLite/Docling
-objects after thread limits are set. `PI_PDF_THREADS` and memory estimates bound
+subprocesses. With `PI_INDEX_PARALLEL=1`, resumable PDF/Docling uses one
+isolated subprocess by default and can overlap with regular parsing. Set
+`PI_PDF_WORKERS` to admit additional PDF workers on larger hosts. Workers
+create their own SQLite/Docling objects after thread limits are set. `PI_PDF_THREADS` and memory estimates bound
 admission. Workers return checksummed bounded source spools; only the coordinator
 commits complete canonical results. Actual model RSS and OS acceptance remain
 release gates. No fixed parse-speed improvement is claimed.
@@ -181,6 +182,14 @@ bodies in a private SQLite cache. It still scans and validates the selected
 corpus. Managed runtime backups transmit only missing host blocks after the
 initial incremental checkpoint. The receiver verifies the complete generation
 before pruning older data and can still restore v1 checkpoints.
+
+In parallel mode, the isolated PDF pool can run alongside regular source
+parsers even when configured for one PDF worker. Managed GGUF text vectors
+from regular sources and finalized text-only PDF projections can be persisted
+during parsing for chunks without portable vector candidates in the active profile.
+The resulting candidate is published only after the full selection is
+validated. Mixed image/text jobs expose separate progress and keep text batches
+packed. The projector stays on CPU until physical accelerator acceptance.
 
 ## Reproducible fixture check
 

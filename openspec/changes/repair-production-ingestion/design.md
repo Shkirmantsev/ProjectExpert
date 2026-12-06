@@ -70,3 +70,27 @@ owned by the previous snapshot. A private cleanup receipt supports interruption
 recovery. Policy and credential audits still run against retained bytes.
 Complete semantic validation still scans selected records. This design reduces
 writes and host transfer without changing physical WSL disk allocation rules.
+
+## Parallel PDF and embedding follow-up
+
+With parallel resumable indexing, the PDF subprocess controller and regular
+parser share the CPU token pool. At least one slot stays available for regular
+parsers, and fatal errors signal cooperative cancellation. PDF worker memory
+admission and regular source estimates remain active. Unknown or oversized
+regular sources acquire exclusive CPU admission before parsing. OOXML
+estimates account for the parser's maximum expanded XML.
+
+The managed production GGUF binding can persist text vectors from durably committed regular sources and finalized
+text-only PDF projections during parsing. Candidate chunk IDs with portable
+vectors for the active profile are deferred to the import decision.
+There are at most two submitted batches and one pending group of up to 32
+chunks. Writes use the same validated profile and retrieval-text hash as final
+embedding. ANN insertion still occurs only after the final selection. PDF figure projections and their local image assets are finalized in the
+candidate stage.
+
+The GGUF adapter interleaves independently packed text batches with singleton
+media calls and preserves original response positions. The indexer spreads
+media across windows and reports per-lane completion and estimated effective
+rate. The estimates include local reuse and shared endpoint time. GPU projector
+offload remains on the existing CPU policy pending a separate real VRAM,
+image parity and fallback acceptance run.

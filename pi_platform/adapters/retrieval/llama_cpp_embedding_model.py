@@ -317,49 +317,61 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                     f"the GGUF runtime does not support {modality} input; "
                     f"it advertises {sorted(modalities)}"
                 )
-        output = []
-        batch = []
-        batch_tokens = 0
-        for request in requests:
-            text = request.text
-            if request.role == EmbeddingRole.QUERY:
-                text = TASK_PROMPTS.get(request.task, TASK_PROMPTS[EmbeddingTask.SEARCH]) + text
-            else:
-                text = _format_document_text(text, request.title)
-            # Bytes bound batch packing without a tokenizer round trip for
-            # short inputs. An upper bound cannot prove that an input is too
-            # long: resolve ambiguous cases with the pinned runtime tokenizer.
-            tokens = (self._token_counter(text) if self._token_counter is not None
-                      else len(text.encode("utf-8")) + 2)
-            if self._token_counter is None and tokens > min(self._max_input_tokens, self._max_batch_tokens):
-                result = self._request("/tokenize", {"content": text, "add_special": True})
-                token_ids = result.get("tokens") if isinstance(result, dict) else None
-                if (not isinstance(token_ids, list) or not token_ids
-                    or any(type(token) is not int or token < 0 for token in token_ids)):
-                    raise EmbeddingEndpointError("invalid runtime token count")
-                tokens = len(token_ids)
-            if type(tokens) is not int or tokens <= 0:
-                raise EmbeddingModelError("invalid prompted token count")
-            if tokens > min(self._max_input_tokens, self._max_batch_tokens):
-                raise EmbeddingInputError("embedding input exceeds token limit; project it into smaller segments")
-            media = self._media_part(request)
-            if media is not None:
-                if batch:
-                    output.extend(self._embed_group(batch))
-                    batch, batch_tokens = [], 0
-                # Media stays on its separately capability-checked singleton
-                # route until pinned-runtime multimodal batching is verified.
-                output.extend(self._embed_group([{"content": [{"type": "text", "text": text}, media]}]))
-                continue
-            if batch and (len(batch) >= self._batch_size or batch_tokens + tokens > self._max_batch_tokens):
-                output.extend(self._embed_group(batch))
-                batch, batch_tokens = [], 0
-            batch.append(text)
-            batch_tokens += tokens
-        if batch:
-            output.extend(self._embed_group(batch))
+        from itertools import zip_longest
+        text_positions, media_positions = [], []
+        for index, request in enumerate(requests):
+            (text_positions if self._modality_of(request) == "text" else media_positions).append(index)
+
+        def text_batches():
+            batch, positions, total_tokens = [], [], 0
+            for index in text_positions:
+                text, tokens = self._prepare_input(requests[index])
+                if batch and (len(batch) >= self._batch_size or total_tokens + tokens > self._max_batch_tokens):
+                    yield positions, batch
+                    batch, positions, total_tokens = [], [], 0
+                batch.append(text)
+                positions.append(index)
+                total_tokens += tokens
+            if batch:
+                yield positions, batch
+
+        output = [None] * len(requests)
+        for text_batch, media_index in zip_longest(text_batches(), media_positions):
+            if text_batch is not None:
+                positions, batch = text_batch
+                for index, vector in zip(positions, self._embed_group(batch), strict=True):
+                    output[index] = vector
+            if media_index is not None:
+                request = requests[media_index]
+                text, _ = self._prepare_input(request)
+                media = self._media_part(request)
+                output[media_index] = self._embed_group([{"content": [{"type": "text", "text": text}, media]}])[0]
         self._ready = True
         return output
+
+    def _prepare_input(self, request):
+        text = request.text
+        if request.role == EmbeddingRole.QUERY:
+            text = TASK_PROMPTS.get(request.task, TASK_PROMPTS[EmbeddingTask.SEARCH]) + text
+        else:
+            text = _format_document_text(text, request.title)
+        # Bytes bound batch packing without a tokenizer round trip for
+        # short inputs. An upper bound cannot prove that an input is too
+        # long: resolve ambiguous cases with the pinned runtime tokenizer.
+        tokens = (self._token_counter(text) if self._token_counter is not None
+                  else len(text.encode("utf-8")) + 2)
+        if self._token_counter is None and tokens > min(self._max_input_tokens, self._max_batch_tokens):
+            result = self._request("/tokenize", {"content": text, "add_special": True})
+            token_ids = result.get("tokens") if isinstance(result, dict) else None
+            if (not isinstance(token_ids, list) or not token_ids
+                or any(type(token) is not int or token < 0 for token in token_ids)):
+                raise EmbeddingEndpointError("invalid runtime token count")
+            tokens = len(token_ids)
+        if type(tokens) is not int or tokens <= 0:
+            raise EmbeddingModelError("invalid prompted token count")
+        if tokens > min(self._max_input_tokens, self._max_batch_tokens):
+            raise EmbeddingInputError("embedding input exceeds token limit; project it into smaller segments")
+        return text, tokens
 
     def _embed_group(self, inputs):
         try:

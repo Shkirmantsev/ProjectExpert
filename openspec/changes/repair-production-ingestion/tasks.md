@@ -35,3 +35,11 @@
 - [x] Reuse portable v2 record bodies and stage only changed immutable objects.
 - [x] Retire previously owned objects after the new Git root is durable.
 - [ ] Measure writes and verify recovery on physical Windows/WSL2.
+
+## Parallel PDF and embedding follow-up
+
+- [x] Overlap PDF and regular parsing with shared CPU admission and cancellation.
+- [x] Overlap source parsing with bounded durable vector prewarming for regular text and text-only PDF projections.
+- [x] Avoid mixed text batch fragmentation and expose separate lane progress.
+- [ ] Measure the overlap and qualify GPU projector offload on a representative
+      CUDA/Vulkan corpus, including image parity, peak VRAM and CPU fallback.

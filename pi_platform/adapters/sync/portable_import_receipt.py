@@ -76,6 +76,16 @@ class PortableImportSession:
         return ((identity, json.loads(raw)['body']) for identity, raw in
                 db.execute("SELECT id,body FROM records WHERE kind='context' ORDER BY id"))
 
+    def vector_chunk_ids(self, profile):
+        """Reserve portable vector candidates without sharing the spool connection."""
+        if self.warm is not None:
+            return {key[0] for key in self.warm['vectorKeys'] if key[1] == profile}
+        db, _ = self.full_plan()
+        prefix = profile + ':'
+        return {identity.removeprefix(prefix) for (identity,) in
+                db.execute("SELECT id FROM records WHERE kind='vector' AND id>=? AND id<?",
+                           (prefix, profile + ';'))}
+
     def vectors_already_present(self, runtime, chunks):
         if self.warm is None:
             return False

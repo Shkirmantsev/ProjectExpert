@@ -110,6 +110,22 @@ class SemanticIndexServiceReuseTests(unittest.TestCase):
         self.assertEqual(model.call_count, 1)
         self.assertIsNone(self.store.get("one", self.profile_hash))
 
+    def test_media_is_interleaved_and_progress_preserves_canonical_chunk_order(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        chunks = [_make_chunk(str(index), str(index)) for index in range(24)]
+        chunks[-4:] = [replace(chunk, image_path="fixture.png") for chunk in chunks[-4:]]
+        self.service._batch_size = 4
+        stats = []
+        self.service.set_lane_progress_callback(stats.append)
+        with patch.object(self.model, 'embed_requests', wraps=self.model.embed_requests) as embed:
+            report = self.service.embed_active_chunks(chunks)
+        self.assertTrue(any(request.image_path for request in embed.call_args_list[0].args[0]))
+        self.assertEqual(report.persisted_chunk_ids, tuple(chunk.chunk_id for chunk in chunks))
+        self.assertEqual((stats[-1]['text_completed'], stats[-1]['media_completed']), (20, 4))
+        self.assertEqual(stats[-1]['image_eta_seconds'], 0)
+
     def test_pdf_segments_embed_all_text_and_reuse_canonical_identity(self):
         from dataclasses import replace
         from pi_platform.core.retrieval.semantic_index_service import decode_vector_payload
@@ -204,6 +220,25 @@ class SemanticIndexServiceReuseTests(unittest.TestCase):
         )
         self.assertEqual(second.embedded_count, 1)
         self.assertEqual(second.reused_count, 1)
+
+    def test_prewarmed_pdf_text_vector_can_resume_with_a_fresh_dense_candidate(self):
+        from dataclasses import replace
+        from pathlib import Path
+        from pi_platform.adapters.runtime.sqlite_vector_record_store import SqliteVectorRecordStore
+
+        path = str(Path(self._tmp) / "prewarmed.sqlite")
+        self.service._vector_record_store = SqliteVectorRecordStore(db_path=path)
+        document = replace(_make_chunk("pdf-text", "canonical text"),
+                           embedding_segments=("first PDF window", "second PDF window"))
+        self.assertEqual(self.service.warm_document_vectors([document]), 1)
+        self.assertEqual(self.dense.stats()["vectors"], 0)
+
+        self.model.embed_request_calls.clear()
+        restarted = SemanticIndexService(embedding_model=self.model,
+            vector_record_store=SqliteVectorRecordStore(db_path=path), dense_index=self.dense)
+        report = restarted.embed_active_chunks([document])
+        self.assertEqual((report.reused_count, report.expected_vector_count), (1, 1))
+        self.assertEqual(self.model.embed_request_calls, [])
 
     def test_removed_chunk_increments_generation(self) -> None:
         first = self.service.embed_active_chunks(

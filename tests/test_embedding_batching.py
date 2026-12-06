@@ -204,6 +204,19 @@ class LlamaBatchTests(unittest.TestCase):
                         model._embed_group([{'content': [{'type': 'image_url'}]}])
                 self.assertEqual(model._ready, status == 422)
 
+    def test_media_requests_do_not_fragment_text_batches_and_order_is_preserved(self):
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+
+        model, calls = self.make(batch_size=3)
+        requests = [EmbeddingRequest(text, EmbeddingRole.DOCUMENT) for text in ('a', 'b', 'c', 'd')]
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'fixture.png'
+            image.write_bytes(b'fixture')
+            requests.insert(1, EmbeddingRequest('image', EmbeddingRole.DOCUMENT, image_path=str(image)))
+            model._modalities = frozenset({'text', 'image'})
+            self.assertEqual(len(model.embed_requests(requests)), 5)
+        self.assertEqual([len(batch) for batch in calls if isinstance(batch[0], str)], [3, 1])
+
     def test_text_batch_respects_item_and_prompted_token_budgets(self):
         model, calls = self.make(batch_size=3, max_batch_tokens=4, token_counter=lambda text: 2)
         self.assertEqual(len(model.embed_batch(['a', 'b', 'c', 'd', 'e'])), 5)

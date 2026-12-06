@@ -44,6 +44,11 @@ encoding and includes its revision in the source cache and retry identity.
 See [source recovery](../../../docs/PRODUCTION_SOURCE_RECOVERY.md) for
 overrides and operator diagnostics.
 
+PDF and regular parsing share CPU admission and cancel their sibling on fatal
+failure. Eligible committed text projections can warm the vector store while
+parsers run. Mixed indexing windows distribute image work, and the GGUF adapter
+packs text without singleton image calls splitting its batches.
+
 Portable Git export reuses byte-identical installed objects and persists
 unchanged canonical record bodies in its private cache. The existing v2 format
 remains the Git interchange contract. Publication verifies content and switches

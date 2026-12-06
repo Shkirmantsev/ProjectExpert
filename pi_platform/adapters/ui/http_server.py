@@ -604,6 +604,7 @@ def _viewer_index_status(status):
         "indexed_wiki_pages": retrieval.get("indexed_wiki_pages", 0),
         "indexing_progress": {
             "state": progress.get("state"),
+            "embedding_lanes": progress.get("embedding_lanes"),
             "active_stage": progress.get("active_stage"),
             "stages": [
                 {key: stage[key] for key in ("stage", "state", "total_items", "completed_items", "failed_items") if key in stage}
