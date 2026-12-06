@@ -621,7 +621,7 @@ def _post_route(
     server: UiHttpServer, handler: BaseHTTPRequestHandler, path: str, body: dict
 ) -> Any:
     actor = handler._request_actor()
-    uses_published_search = server._published_search and path in {"/api/v1/query", "/api/v1/retrieve"}
+    uses_published_search = server._published_search and path in {"/api/v1/query", "/api/v1/retrieve", "/api/v1/graph"}
     if path in _VIEWER_POST and path != "/api/v1/wiki" and not uses_published_search and not server._readiness():
         if not handler._authorised():
             raise RuntimeNotReadyError(ReadinessSnapshot(consistent=False, reason="Project search is unavailable"))

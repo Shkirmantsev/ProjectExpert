@@ -31,7 +31,7 @@ def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
-@dataclass
+@dataclass(frozen=True)
 class _DocumentState:
     family: str
     text: str
@@ -98,6 +98,21 @@ class Bm25SparseIndex(SparseIndexPort):
                 self._df.pop(term, None)
         self._total_len -= state.length
         self._recompute_avgdl()
+
+    def with_documents(self, family: str, documents: Mapping[str, str]) -> Bm25SparseIndex:
+        """Create a new generation without tokenizing unchanged documents."""
+        updated = Bm25SparseIndex(k1=self._k1, b=self._b)
+        updated._docs = self._docs.copy()
+        updated._df = self._df.copy()
+        updated._total_len = self._total_len
+        updated._avgdl = self._avgdl
+        for document_id in self._docs.keys() - documents.keys():
+            updated.delete_document(document_id)
+        for document_id, text in documents.items():
+            previous = self._docs.get(document_id)
+            if previous is None or previous.text != text or previous.family != family or previous.metadata:
+                updated.index_document(family, document_id, text, {})
+        return updated
 
     def query(
         self, text: str, top_k: int = 10,

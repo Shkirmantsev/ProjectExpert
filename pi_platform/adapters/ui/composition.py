@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -603,24 +604,45 @@ def is_open_webui_enabled(
     return registry.resolve(OPEN_WEBUI_FLAG, context=context) is FeatureFlagState.ENABLED
 
 
+@dataclass(frozen=True)
+class PublishedHandle:
+    runtime: Any
+    version: Any
+    policy: str | None
+    epoch: int | None
+    graph: Any
+    sources: Any
+
+
 class PublishedRetrieval:
-    """One atomic runtime pointer shared by UI, orchestration and MCP."""
+    """One atomic generation shared by retrieval, graph, sources and version reads."""
     def __init__(self, readiness, *, indexing_state_path=None, repo_root=None):
         self.readiness = readiness
         self.indexing_state_path = indexing_state_path
         self.repo_root = Path(repo_root).resolve() if repo_root is not None else None
-        self._published = (None, None, None, None)
+        self.handle: PublishedHandle | None = None
 
     @property
     def runtime(self):
-        return self._published[0]
+        handle = self.handle
+        return handle.runtime if handle else None
+
+    @property
+    def version(self):
+        handle = self.handle
+        return handle.version if handle else None
 
     @runtime.setter
     def runtime(self, runtime):
-        self._published = (runtime, None, None, None)
+        if runtime is None:
+            self.handle = None
+        else:
+            self.publish(runtime)
 
     def publish(self, runtime, *, version=None, policy=None, epoch=None):
-        self._published = (runtime, version, policy, epoch)
+        from pi_platform.adapters.ui.projections import PublishedSourceCatalog
+        self.handle = PublishedHandle(runtime, version, policy, epoch,
+                                      getattr(runtime, 'graph_expansion', None), PublishedSourceCatalog(runtime))
 
     def _policy_compatible(self, version, policy, epoch):
         if version is None:
@@ -643,36 +665,45 @@ class PublishedRetrieval:
         except (OSError, RuntimeError, ValueError):
             return False
 
-    def retrieve(self, query):
+    def _check(self, handle, readiness, *, requested_version, stale):
         from pi_platform.ports import RuntimeNotReadyError
-        from dataclasses import replace
-        runtime, version, policy, epoch = self._published
-        readiness = self.readiness.snapshot()
-        stale = not readiness.consistent
-        if runtime is None:
+        if handle is None:
             raise RuntimeNotReadyError(replace(readiness, consistent=False,
                                                reason=readiness.reason or "No retrieval generation published"))
-        if (not self._policy_compatible(version, policy, epoch)
-                or stale and (query.projectVersion is not None or not self._same_checkout(version))):
+        if (not self._policy_compatible(handle.version, handle.policy, handle.epoch)
+                or stale and (requested_version is not None or not self._same_checkout(handle.version))):
             raise RuntimeNotReadyError(replace(readiness, consistent=False,
                                                reason="Published retrieval scope is no longer current"))
-        result = runtime.multi_stage_retrieval.retrieve(query)
-        latest = self.readiness.snapshot()
-        stale = stale or not latest.consistent or runtime is not self.runtime
-        if (not self._policy_compatible(version, policy, epoch)
-                or stale and (query.projectVersion is not None or not self._same_checkout(version))):
-            raise RuntimeNotReadyError(replace(latest, consistent=False,
-                                               reason="Published retrieval scope changed during request"))
+
+    def pin(self, *, requested_version=None):
+        handle = self.handle
+        readiness = self.readiness.snapshot()
+        stale = not readiness.consistent
+        self._check(handle, readiness, requested_version=requested_version, stale=stale)
+        return handle, stale
+
+    def serving_version(self, handle, stale, *, requested_version=None):
+        readiness = self.readiness.snapshot()
+        stale = stale or not readiness.consistent or handle is not self.handle
+        self._check(handle, readiness, requested_version=requested_version, stale=stale)
+        version = handle.version
         if version is not None:
-            return replace(result, serving_version={
+            return {
                 'generation': version.active_index_generation,
                 'head': version.head, 'branch': version.branch,
                 'working_tree_fingerprint': version.working_tree_fingerprint, 'stale': stale,
-            })
-        return result
+            }
+        return None
 
-    def stats(self):
-        runtime, version, _, _ = self._published
+    def retrieve(self, query):
+        handle, stale = self.pin(requested_version=query.projectVersion)
+        result = handle.runtime.multi_stage_retrieval.retrieve(query)
+        serving = self.serving_version(handle, stale, requested_version=query.projectVersion)
+        return replace(result, serving_version=serving) if serving is not None else result
+
+    def stats(self, *, handle=None):
+        handle = handle or self.handle
+        runtime, version = (handle.runtime, handle.version) if handle else (None, None)
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
         progress = indexing_progress(self.indexing_state_path) if self.indexing_state_path else {}
         if runtime is None:
@@ -701,9 +732,6 @@ class PublishedRetrieval:
 
 def publish_runtime(service, runtime, *, version=None, policy=None, epoch=None):
     service._retrieval.publish(runtime, version=version, policy=policy, epoch=epoch)
-    service._graph = runtime.graph_expansion
-    from pi_platform.adapters.ui.projections import PublishedSourceCatalog
-    service._sources = PublishedSourceCatalog(runtime)
 
 
 def build_ui_service(

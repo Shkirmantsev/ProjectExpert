@@ -217,11 +217,14 @@ def _optional(arguments: Mapping[str, Any], key: str, default=None):
     return arguments.get(key, default)
 
 
+def _published_retrieval(ctx):
+    from pi_platform.adapters.ui.composition import PublishedRetrieval
+    return ctx.multi_stage_retrieval if isinstance(ctx.multi_stage_retrieval, PublishedRetrieval) else None
+
+
 async def _enforce_readiness(ctx: ToolContext, *, published_search=False) -> None:
-    if published_search:
-        from pi_platform.adapters.ui.composition import PublishedRetrieval
-        if isinstance(ctx.multi_stage_retrieval, PublishedRetrieval):
-            return  # The retrieval handle pins and verifies the served generation.
+    if published_search and _published_retrieval(ctx) is not None:
+        return
     if not ctx.readiness.is_ready():
         snapshot = ctx.readiness.snapshot()
         raise RuntimeNotReadyError(snapshot)
@@ -508,12 +511,18 @@ def _maybe_store_trace(
 
 async def _tool_get_entity(ctx: ToolContext,
                            arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
     entity_id = _require(arguments, "entity_id")
     project_version = _optional(arguments, "project_version")
-    # Phase 6 prerequisite 4: use ProvenancePort.evidence, not
-    # lookup. Missing evidence is reported as missing, not
-    # invented.
+    retrieval = _published_retrieval(ctx)
+    if retrieval is not None:
+        handle, stale = retrieval.pin(requested_version=project_version)
+        expansion = handle.graph.expand([entity_id], hops=1) if handle.graph is not None else None
+        serving = retrieval.serving_version(handle, stale, requested_version=project_version)
+        return {"ok": True, "entity_id": entity_id, "project_version": _serialise(project_version),
+                "evidence": _serialise(getattr(expansion, "expandedEntities", ())),
+                "relations": _serialise(getattr(expansion, "expandedRelations", ())),
+                "serving_version": serving}
     provenance = ctx.readiness.snapshot()
     return {"ok": True, "entity_id": entity_id,
             "project_version": _serialise(project_version),
@@ -765,13 +774,20 @@ async def _tool_find_references(ctx: ToolContext,
 async def _tool_get_project_version(ctx: ToolContext,
                                      arguments: Mapping[str, Any]
                                      ) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    retrieval = _published_retrieval(ctx)
+    await _enforce_readiness(ctx, published_search=True)
     snap = ctx.readiness.snapshot()
-    return {"ok": True, "current_head": snap.current_head,
-            "working_tree_fingerprint": snap.working_tree_fingerprint,
+    serving = None
+    if retrieval is not None:
+        requested = _optional(arguments, "project_version")
+        handle, stale = retrieval.pin(requested_version=requested)
+        serving = retrieval.serving_version(handle, stale, requested_version=requested)
+    return {"ok": True, "current_head": serving["head"] if serving else snap.current_head,
+            "working_tree_fingerprint": serving["working_tree_fingerprint"] if serving else snap.working_tree_fingerprint,
             "last_hydrate_at": snap.last_hydrate_at,
             "last_reconcile_at": snap.last_reconcile_at,
-            "consistent": snap.consistent}
+            "consistent": not serving["stale"] if serving else snap.consistent,
+            **({"serving_version": serving} if serving is not None else {})}
 
 
 async def _tool_get_conflicts(ctx: ToolContext,
@@ -790,16 +806,21 @@ async def _tool_get_stale_knowledge(ctx: ToolContext,
 async def _tool_build_task_context(ctx: ToolContext,
                                    arguments: Mapping[str, Any]
                                    ) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
     goal = _require(arguments, "goal")
     budget_tokens = int(_optional(arguments, "budget_tokens", 4000))
     requirement_id = _optional(arguments, "requirement_id")
-    bundle = ctx.task_context_builder.build(
-        goal=goal, budget_tokens=budget_tokens,
-        retrieval=None,
-    )
-    return {"ok": True, "bundle": _serialise(bundle),
-            "requirement_id": requirement_id}
+    retrieval = _published_retrieval(ctx)
+    result = None
+    if retrieval is not None:
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+        result = retrieval.retrieve(RetrievalQuery(
+            text=goal, contextBudget=budget_tokens, projectVersion=_optional(arguments, "project_version"),
+        ))
+    bundle = ctx.task_context_builder.build(goal=goal, budget_tokens=budget_tokens, retrieval=result)
+    serving = getattr(result, "serving_version", None)
+    return {"ok": True, "bundle": _serialise(bundle), "requirement_id": requirement_id,
+            **({"serving_version": serving} if serving is not None else {})}
 
 
 async def _tool_materialize_knowledge(ctx: ToolContext,

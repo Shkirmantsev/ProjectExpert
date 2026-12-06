@@ -153,6 +153,46 @@ class ResumableRepositoryTests(unittest.TestCase):
             self.assertEqual(repaired.extra['source_coverage']['skipped'], 0)
             self.assertEqual(repaired.extra['indexing_report'].embedded_count, 1)
 
+    def test_runtime_media_rejection_updates_all_candidate_search_channels(self):
+        from PIL import Image
+        from pi_platform.core.ingest.failures import CandidateIndexingError
+        from pi_platform.core.orchestration import repository_indexing
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingInputError
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import candidate_publication
+
+        Image.new('RGB', (1, 1), 'green').save(self.root / 'good.png')
+        Image.new('RGB', (1, 1), 'red').save(self.root / 'bad.png')
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            runtime = build_runtime(**{**options, 'embedding_alias': 'hashing'})
+            original = runtime.embedding_model.embed_requests
+
+            def embed(requests):
+                if any(request.image_path and Path(request.image_path).name == 'bad.png' for request in requests):
+                    raise EmbeddingInputError('runtime rejected media')
+                return original(requests)
+
+            runtime.embedding_model.embed_requests = embed
+            return runtime
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime', side_effect=build_without_model_assets):
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '1'}):
+                with self.assertRaises(CandidateIndexingError) as failure:
+                    self.build()
+                self.assertEqual(failure.exception.categories, {'invalid_media': 1})
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+                candidate = self.build()
+                with candidate_publication(self.cache, candidate):
+                    pass
+            self.assertEqual(candidate.extra['source_coverage'], {'eligible': 4, 'indexed': 3, 'skipped': 1})
+            self.assertFalse(candidate.exact_lookup.query('bad', top_k=10))
+            self.assertTrue(candidate.exact_lookup.query('good', top_k=10))
+            results = candidate.multi_stage_retrieval.retrieve(RetrievalQuery(text='bad'))
+            self.assertNotIn('bad.png', {hit.metadata.sourcePath for hit in results.hits})
+
     def test_unsupported_image_blocks_complete_candidate(self):
         (self.root / 'photo.png').write_bytes(b'pixels')
         with self.assertRaisesRegex(RuntimeError, 'Incomplete ingestion'):

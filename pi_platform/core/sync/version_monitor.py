@@ -282,9 +282,13 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                  poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
                  on_error: Callable[[Exception], None] | None = None,
                  state_reader: Callable[[], ProjectVersionState] | None = None,
-                 cache_root: Path | None = None) -> None:
+                 cache_root: Path | None = None, debounce_seconds: int = 0) -> None:
         if not MIN_POLL_INTERVAL_SECONDS <= poll_interval_seconds <= MAX_POLL_INTERVAL_SECONDS:
             raise ValueError("poll_interval_seconds must be between 2 and 5")
+        if not 0 <= debounce_seconds <= 60:
+            raise ValueError("PI_REFRESH_DEBOUNCE_SECONDS must be between 0 and 60")
+        self.debounce_seconds = debounce_seconds
+        self._pending_edit = None
         self.poll_interval_seconds = poll_interval_seconds
         self.on_change = on_change
         self._on_error = on_error
@@ -319,7 +323,23 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                 if retry_at is None or time.time() < retry_at:
                     return None
             if current == previous and not (self._failure and self._failure.get("candidate") == candidate):
+                self._pending_edit = None
                 return None
+            # Coalesce bursts of edits with a hard upper bound. Initial
+            # startup, ref changes, and explicit Reindex remain immediate.
+            if (self.debounce_seconds and not manual and previous is not None
+                    and (current.head, current.branch) == (previous.head, previous.branch)
+                    and current != previous and not (self._failure and self._failure.get("candidate") == candidate)):
+                now = time.monotonic()
+                baseline, latest, first_seen, last_seen = self._pending_edit or (previous, current, now, now)
+                if baseline != previous:
+                    first_seen = last_seen = now
+                elif current != latest:
+                    last_seen = now
+                if now - min(last_seen, first_seen + self.debounce_seconds) < self.debounce_seconds:
+                    self._pending_edit = (previous, current, first_seen, last_seen)
+                    return None
+            self._pending_edit = None
             head_changed = previous is None or current.head != previous.head or current.branch != previous.branch
             tree_changed = previous is None or current.working_tree_fingerprint != previous.working_tree_fingerprint
             event = HeadChange(

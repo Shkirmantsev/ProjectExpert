@@ -221,6 +221,21 @@ class SparseIndexTests(Fixture):
         idx.delete_document("a")
         self.assertEqual(idx.stats()["documents"], 0)
 
+    def test_sparse_delta_preserves_published_scores_and_reuses_unchanged_tokens(self):
+        from unittest.mock import patch
+        from pi_platform.adapters.runtime import bm25_sparse_index
+
+        original = Bm25SparseIndex().with_documents('chunks', {
+            'keep': 'common billing', 'edit': 'old invoice', 'delete': 'old dispatch',
+        })
+        documents = {'keep': 'common billing', 'edit': 'new billing', 'add': 'new cargo'}
+        expected = Bm25SparseIndex().with_documents('chunks', documents)
+        with patch.object(bm25_sparse_index, '_tokenize', wraps=bm25_sparse_index._tokenize) as tokenize:
+            updated = original.with_documents('chunks', documents)
+        self.assertEqual(tokenize.call_count, 2)
+        self.assertEqual(updated.query('new billing'), expected.query('new billing'))
+        self.assertEqual([hit.documentId for hit in original.query('old')], ['delete', 'edit'])
+
     def test_stats_are_stable(self):
         idx = Bm25SparseIndex()
         idx.index_document("markdown", "a", "alpha", {})

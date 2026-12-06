@@ -127,6 +127,22 @@ class VersionMonitorTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertIsNone(monitor.poll_once())
 
+    def test_working_tree_bursts_coalesce_with_a_bounded_wait(self):
+        ticks = []
+        monitor = PollingProjectVersionMonitor(self.repo, on_change=ticks.append, debounce_seconds=5)
+        monitor.poll_once()
+        with patch("pi_platform.core.sync.version_monitor.time.monotonic", side_effect=[10, 14, 18, 20]):
+            for revision in range(3):
+                (self.repo / "working.md").write_text(f"edit {revision}")
+                self.assertIsNone(monitor.poll_once())
+            (self.repo / "working.md").write_text("last edit")
+            self.assertEqual(monitor.poll_once().kind, "working-tree")
+        self.assertEqual(len(ticks), 2)
+        self.assertIsNone(monitor.poll_once())
+        (self.repo / "working.md").write_text("manual edit")
+        monitor.request_refresh()
+        self.assertIsNotNone(monitor.poll_once())
+
     def test_interval_must_be_portable_polling_range(self):
         for interval in (0, 1, 6):
             with self.assertRaises(ValueError):
@@ -135,6 +151,35 @@ class VersionMonitorTests(unittest.TestCase):
 
 
 class PublishedRefreshReadTests(unittest.TestCase):
+    def test_request_survives_generation_swap_with_its_original_components(self):
+        from types import SimpleNamespace
+        from pi_platform.adapters.ui.composition import PublishedRetrieval
+        from pi_platform.core.retrieval.multi_stage_retrieval import RetrievalResult
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+
+        ready = SimpleNamespace(consistent=True)
+        service = PublishedRetrieval(SimpleNamespace(snapshot=lambda: ready))
+        service._policy_compatible = lambda *_: True
+        service._same_checkout = lambda *_: True
+        def version(generation):
+            return SimpleNamespace(active_index_generation=generation, head='head', branch='main',
+                                   working_tree_fingerprint=generation)
+
+        next_runtime = SimpleNamespace(graph_expansion='graph2', extra={})
+        original = SimpleNamespace(graph_expansion='graph1', extra={})
+        def during_read(_query):
+            service.publish(next_runtime, version=version('generation2'))
+            self.assertEqual(first.graph, 'graph1')
+            self.assertIs(first.sources._runtime, original)
+            return RetrievalResult(hits=())
+        original.multi_stage_retrieval = SimpleNamespace(retrieve=during_read)
+        service.publish(original, version=version('generation1'))
+        first = service.handle
+        result = service.retrieve(RetrievalQuery(text='billing'))
+        self.assertEqual(result.serving_version['generation'], 'generation1')
+        self.assertTrue(result.serving_version['stale'])
+        self.assertEqual(service.handle.graph, 'graph2')
+
     def test_same_checkout_serves_pinned_search_but_blocks_explicit_version_and_policy_changes(self):
         import asyncio
         from pi_platform.adapters.ui.composition import build_ui_service
@@ -168,6 +213,20 @@ class PublishedRefreshReadTests(unittest.TestCase):
             self.assertTrue(result['ok'], result)
             self.assertTrue(result['result']['hits'])
             self.assertTrue(result['result']['serving_version']['stale'])
+            def call(tool, **arguments):
+                return asyncio.run(mcp.call_tool(tool, arguments))
+
+            version = call('project.get_project_version')
+            self.assertEqual(version['serving_version'], result['result']['serving_version'])
+            context = call('project.build_task_context', goal='refund')
+            self.assertEqual(context['serving_version'], version['serving_version'])
+            self.assertEqual(call('project.get_entity', entity_id='billing')['serving_version'],
+                             version['serving_version'])
+            self.assertFalse(call('project.refresh_sources')['ok'])
+            from pi_platform.ports.ui.rest_api import GraphRequest, UiActor
+            actor = UiActor(actor_type='human', actor_id='fixture', role='viewer')
+            self.assertEqual(service.sources(actor).serving_version, version['serving_version'])
+            self.assertEqual(service.graph(actor, GraphRequest('billing')).serving_version, version['serving_version'])
             self.assertFalse(search(project_version='specific-version')['ok'])
             (root / 'project-knowledge').mkdir(exist_ok=True)
             policy = root / 'project-knowledge/project-context.yaml'

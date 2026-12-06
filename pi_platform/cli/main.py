@@ -1191,7 +1191,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         first_refresh = False
         print(json.dumps({"status": "ready", **summary}), flush=True)
-        active = getattr(service, "_published_version", None)
+        active = service._retrieval.version
         if active is not None:
             return ProjectVersionState(active.head, active.branch, active.working_tree_fingerprint)
 
@@ -1253,7 +1253,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             service=service, readiness=readiness, **kw), authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
-    monitor = PollingProjectVersionMonitor(target, on_change=refresh, on_error=failed, cache_root=cache_root)
+    monitor = PollingProjectVersionMonitor(
+        target, on_change=refresh, on_error=failed, cache_root=cache_root,
+        debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+    )
     server.refresh_requested = monitor.request_refresh
     server.start_background()
     print(json.dumps({
@@ -1287,13 +1290,16 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from ..core.sync.version_monitor import PollingProjectVersionMonitor, ProjectVersionState
     def refresh(_event):
         _bootstrap_and_index_target(target, service=service, readiness=readiness, cache_root=cache_root)
-        active = getattr(service, "_published_version", None)
+        active = service._retrieval.version
         if active is not None:
             return ProjectVersionState(active.head, active.branch, active.working_tree_fingerprint)
     def failed(exc):
         readiness.record_failure(str(exc))
         readiness.end_refresh()
-    monitor = PollingProjectVersionMonitor(target, on_change=refresh, on_error=failed, cache_root=cache_root)
+    monitor = PollingProjectVersionMonitor(
+        target, on_change=refresh, on_error=failed, cache_root=cache_root,
+        debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+    )
     if auto_hydrate:
         try:
             monitor.poll_once()
@@ -2494,10 +2500,12 @@ def _bootstrap_and_index_target_locked(
         previous_inventory=prev_inv,
         new_inventory=fresh_inv,
     )
+    previous_runtime = service._retrieval.runtime if service is not None else None
     try:
         runtime = index_repository(
             target=target, cache_root=cache_root, inventory=merged_inv,
             previous_inventory=prev_inv, settings=settings, restore_only=restore_only,
+            previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
             cli_overrides={
                 **operator_overrides,
                 **({"embedding_model": model_alias} if model_alias else {}),
@@ -2566,7 +2574,6 @@ def _bootstrap_and_index_target_locked(
         if service is not None:
             from ..adapters.ui.composition import publish_runtime
             publish_runtime(service, runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
-            service._published_version = active_ver
     readiness.record_hydrate(hydrate_report)
     readiness.record_reconcile(
         transient_readiness._reconcile_report,
@@ -2643,7 +2650,6 @@ def _bootstrap_and_index_target_locked(
                             active=active_ver, manifest=manifest_snap, source=source_snap)
                         if service is not None:
                             service._retrieval.publish(runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
-                            service._published_version = active_ver
         except ApprovalRejected as exc:
             portable_export = {"state": "approval-expired" if exc.reason == "expired" else "failed"}
         except Exception:

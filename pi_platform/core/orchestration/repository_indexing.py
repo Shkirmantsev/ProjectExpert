@@ -151,7 +151,8 @@ def _index_dense_generation(runtime, active, *, restore_only=False):
     return report, False
 
 
-def index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None, restore_only=False):
+def index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
+                     restore_only=False, previous_sparse=None):
     """Return an unpublished candidate; explicit resumable mode never falls back."""
     import os
     from pi_platform.adapters.runtime.sqlite_ingestion_cache import SqliteIngestionCache, exclusive_indexer
@@ -164,7 +165,8 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
     if engine not in {'legacy', 'resumable'}:
         raise ValueError('PI_INDEX_ENGINE must be legacy or resumable')
     arguments = dict(target=target, cache_root=cache_root, inventory=inventory,
-                     previous_inventory=previous_inventory, settings=settings, cli_overrides=cli_overrides, restore_only=restore_only)
+                     previous_inventory=previous_inventory, settings=settings, cli_overrides=cli_overrides,
+                     restore_only=restore_only, previous_sparse=previous_sparse)
     if restore_only and not (Path(target) / 'project-knowledge/manifests/portable-v2.json').is_file():
         raise RestoreRequiresReindex('No portable snapshot is available')
     from pi_platform.adapters.fs.private_cache import ensure_private_cache
@@ -241,7 +243,8 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
             cache.close()
 
 
-def _index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None, durable_cache=None, portable_plan=None, restore_only=False, skip_portable=False):
+def _index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
+                      durable_cache=None, portable_plan=None, restore_only=False, skip_portable=False, previous_sparse=None):
     """Parse current files, reuse vectors and return an unpublished runtime."""
     from pi_platform.adapters.config.runtime_configuration_resolver import RuntimeConfigurationResolver
     target, cache_root = Path(target).resolve(), Path(cache_root).resolve()
@@ -528,25 +531,38 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         catalog[cid] = RetrievalHit(chunkId=cid, score=0.5, source='dense', snippet=text,
             contentHash=entry.content_hash, metadata=Metadata(**meta),
             knowledgeState=KnowledgeState.VERIFIED, tokenEstimate=max(1, len(text.split())))
-    corpus_hash = hashlib.sha256(json.dumps([(c.chunk_id, c.retrieval_text_hash) for c in active]).encode()).hexdigest()
-    exact_path = cache_root / 'indexes' / 'exact' / (corpus_hash + '.sqlite')
-    exact_path.parent.mkdir(parents=True, exist_ok=True)
+    def build_search_artifacts():
+        from pi_platform.adapters.runtime.bm25_sparse_index import Bm25SparseIndex
+
+        texts = {cid: hit.snippet for cid, hit in catalog.items()}
+        exact_rows = [(cid, hashlib.sha256(text.encode()).hexdigest()) for cid, text in texts.items()]
+        corpus_hash = hashlib.sha256(json.dumps(exact_rows).encode()).hexdigest()
+        exact_path = cache_root / 'indexes' / 'exact' / (corpus_hash + '.sqlite')
+        exact_path.parent.mkdir(parents=True, exist_ok=True)
+        progress('exact', len(catalog))
+        from pi_platform.adapters.runtime.candidate_artifacts import build_exact
+        previous_path = cache.published_artifact('exact') if durable_cache is not None else None
+        exact = build_exact(exact_path, texts.items(), corpus_hash,
+                            previous_path=previous_path,
+                            progress=lambda completed, total: progress('exact', total, completed,
+                                state='complete' if completed == total else 'running'))
+        if durable_cache is not None:
+            cache.artifact('exact', 'sqlite-fts', exact_path, corpus_hash, len(catalog))
+        progress('graph', 0)
+        graph_expansion, graph_node_ids = _candidate_graph(target, cache_root, cache,
+            progress=lambda completed, total: progress('graph', total, completed,
+                state='complete' if completed == total else 'running'))
+        if durable_cache is not None:
+            graph_path = graph_expansion._graph.root if hasattr(graph_expansion, '_graph') else None
+            if graph_path is not None:
+                cache.artifact('graph', 'sharded-graph', graph_path / 'ready.json', graph_path.name, len(graph_node_ids))
+        progress('sparse', len(texts))
+        base_sparse = previous_sparse if isinstance(previous_sparse, Bm25SparseIndex) else Bm25SparseIndex()
+        sparse = base_sparse.with_documents('chunks', texts)
+        progress('sparse', len(texts), len(texts), state='complete')
+        return exact, graph_expansion, graph_node_ids, sparse
+
     progress('projection', len(inventory.entries), len(inventory.entries), state='complete')
-    progress('exact', len(catalog))
-    from pi_platform.adapters.runtime.candidate_artifacts import build_exact
-    exact = build_exact(exact_path, [(cid, hit.snippet) for cid, hit in catalog.items()], corpus_hash,
-                        progress=lambda completed, total: progress('exact', total, completed,
-                            state='complete' if completed == total else 'running'))
-    if durable_cache is not None:
-        cache.artifact('exact', 'sqlite-fts', exact_path, corpus_hash, len(catalog))
-    progress('graph', 0)
-    graph_expansion, graph_node_ids = _candidate_graph(target, cache_root, cache,
-        progress=lambda completed, total: progress('graph', total, completed,
-            state='complete' if completed == total else 'running'))
-    if durable_cache is not None:
-        graph_path = graph_expansion._graph.root if hasattr(graph_expansion, '_graph') else None
-        if graph_path is not None:
-            cache.artifact('graph', 'sharded-graph', graph_path / 'ready.json', graph_path.name, len(graph_node_ids))
     from pi_platform.ports.retrieval.reranker import RerankPolicy
     rerank_policy = RerankPolicy(
         enabled=config.reranking_enabled,
@@ -559,16 +575,18 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
         startup_profile=config.startup_profile, device=config.embedding_device,
         model_cache_dir=config.model_cache_dir,
-        prefer_real_usearch=config.dense_index == 'usearch', chunk_catalog=catalog, exact_lookup=exact,
-        graph_expansion=graph_expansion,
+        prefer_real_usearch=config.dense_index == 'usearch', chunk_catalog=catalog,
         rerank_policy=rerank_policy,
     )
     pdf_projections = {}
     # A production model must actually load, even for an empty repository.
     if config.startup_profile == 'production':
-        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError, EmbeddingRequest, EmbeddingRole
         if not restore_only:
-            runtime.embedding_model.embed_request(EmbeddingRequest(text='startup health check', role=EmbeddingRole.QUERY))
+            try:
+                runtime.embedding_model.embed_request(EmbeddingRequest(text='startup health check', role=EmbeddingRole.QUERY))
+            except EmbeddingEndpointError as exc:
+                raise CandidateIndexingError({'transient': 1}) from exc
         pdf_chunk_ids = {chunk.chunk_id for chunk in active
                          if str(chunk.metadata.get('sourcePath', '')).lower().endswith('.pdf')}
         if pdf_chunk_ids:
@@ -637,24 +655,89 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 chunk = replace(chunk, image_path=path)
             resolved.append(chunk)
         active = resolved
+    from pi_platform.core.retrieval.semantic_index_service import EmbeddingIsolationLimit, SemanticIndexServiceError
+    from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
+    artifact_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='search-artifacts') if parallel and driver.parse_workers > 1 else nullcontext()
     try:
-        report, dense_generation_loaded = _index_dense_generation(runtime, active, restore_only=restore_only)
+        with artifact_worker as worker:
+            pending_artifacts = worker.submit(build_search_artifacts) if worker else None
+            try:
+                from pi_platform.adapters.runtime.sqlite_vector_record_store import SqliteVectorRecordStore
+                store = runtime.vector_record_store
+                with store.batch_session() if isinstance(store, SqliteVectorRecordStore) else nullcontext():
+                    report, dense_generation_loaded = _index_dense_generation(runtime, active, restore_only=restore_only)
+            except BaseException:
+                if pending_artifacts is not None:
+                    # Wait before mutating candidate inputs or closing its
+                    # ingestion cache. Preserve inference failures if both fail.
+                    pending_artifacts.cancel()
+                raise
+        artifacts = pending_artifacts.result() if pending_artifacts is not None else None
     except RestoreRequiresReindex as exc:
         exc.report.update({**portable_import, 'importedVectors': imported_vectors})
         raise
+    except SemanticIndexServiceError as exc:
+        if isinstance(exc.__cause__, EmbeddingEndpointError):
+            raise CandidateIndexingError({'transient': 1}) from exc
+        if isinstance(exc, EmbeddingIsolationLimit):
+            raise CandidateIndexingError({'embedding_input_rejected': 1}) from exc
+        raise
+    embedding_total = len(active)
+    if report.rejected_chunk_ids:
+        rejected_ids = set(report.rejected_chunk_ids)
+        rejected_paths = {chunk.metadata.get('sourcePath') for chunk in active if chunk.chunk_id in rejected_ids}
+        known_sources = {source.metadata.sourcePath: source for source in (*sources, *media_sources)}
+        already_failed = {failure['path'] for failure in failures}
+        newly_failed = (rejected_paths & known_sources.keys()) - already_failed
+        failed_sources = [known_sources[path] for path in sorted(newly_failed)]
+        failure_counts = Counter()
+        for source in failed_sources:
+            media = source.family in {'image', 'pdf'}
+            category = 'invalid_media' if media else 'embedding_input_rejected'
+            failure_counts[category] += 1
+            failures.append({'path': source.metadata.sourcePath, 'category': category,
+                             'error': 'Embedding runtime rejected an input from this source'})
+            diagnostics.append({'path': source.metadata.sourcePath, 'sourceHash': source.contentHash,
+                                'family': source.family, 'category': category, 'stage': 'embedding', 'attempts': 1})
+            cache.invalidate_source(source.id, stale=False)
+        if durable_cache is not None:
+            durable_cache.assert_fence()
+            write_source_failures(cache_root, job_id=durable_cache.generation, eligible=eligible,
+                                  attempted=len(reports) + len(media_sources), failures=diagnostics)
+        indexed -= len(failed_sources)
+        coverage = {'eligible': eligible, 'indexed': indexed, 'skipped': len(failures)}
+        blocked = require_complete or not indexed or rejected_paths - known_sources.keys()
+        progress('sources', eligible, indexed, len(failures), state='failed' if blocked else 'complete_with_skips')
+        progress('embedding', embedding_total, report.expected_vector_count, len(rejected_ids),
+                 state='failed' if blocked else 'complete_with_skips')
+        if blocked:
+            raise CandidateIndexingError(dict(failure_counts) or {'embedding_input_rejected': 1})
+        retained = set(report.persisted_chunk_ids)
+        active = [chunk for chunk in active if chunk.chunk_id in retained]
+        catalog = {cid: hit for cid, hit in catalog.items() if cid in retained}
+        pdf_projections = {cid: value for cid, value in pdf_projections.items() if cid in retained}
+        artifacts = None  # The final selection excludes the rejected sources.
+    exact, graph_expansion, graph_node_ids, sparse = artifacts if artifacts is not None else build_search_artifacts()
+    from pi_platform.core.orchestration.retrieval_composition import build_hybrid_retrieval, build_multi_stage_retrieval
+    hybrid = build_hybrid_retrieval(dense_index=runtime.dense_index, sparse_index=sparse,
+                                    exact_lookup=exact, embedding_model=runtime.embedding_model, chunk_catalog=catalog)
+    multi = build_multi_stage_retrieval(hybrid_retrieval=hybrid, metadata_filter=runtime.metadata_filter,
+                graph_expansion=graph_expansion, reranker=runtime.reranker,
+                context_assembler=runtime.context_assembler, rerank_policy=rerank_policy)
+    runtime = replace(runtime, exact_lookup=exact, graph_expansion=graph_expansion, sparse_index=sparse,
+                      hybrid_retrieval=hybrid, multi_stage_retrieval=multi)
     if durable_cache is not None:
         from pi_platform.adapters.sync.portable_pdf_vectors import persist_projections
         persist_projections(cache_root, runtime.embedding_profile_hash, pdf_projections)
-    progress('embedding', len(active), len(active), state='complete')
+    if not report.rejected_chunk_ids:
+        progress('embedding', len(active), len(active), state='complete')
     if durable_cache is not None and hasattr(runtime.dense_index, 'index_path'):
         index_path = Path(runtime.dense_index.index_path)
         for path in (index_path, index_path.with_suffix('.meta.json'), Path(str(index_path) + '.keys.json')):
             if path.is_file():
                 cache.artifact(path.name, 'dense', path, report.source_generation, len(active))
-    progress('sparse', len(catalog))
-    for cid, hit in catalog.items():
-        runtime.sparse_index.index_document('chunks', cid, hit.snippet, {})
-    progress('sparse', len(catalog), len(catalog), state='complete')
     if durable_cache is None:
         saved = {**cache.snapshot(), 'failures': failures}
         from pi_platform.adapters.runtime.candidate_artifacts import atomic_bytes

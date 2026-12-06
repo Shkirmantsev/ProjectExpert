@@ -444,6 +444,17 @@ class SqliteIngestionCache:
             self._db.execute('INSERT OR REPLACE INTO artifact_manifests VALUES(?,?,?,?,?,?,?,?)',
                 (self.generation, name, kind, fingerprint, relative, checksum, expected_count, 'ready'))
 
+    def published_artifact(self, name):
+        with self._lock:
+            row = self._db.execute("""SELECT relative_path FROM artifact_manifests
+                WHERE artifact_name=? AND state='ready'
+                AND generation=(SELECT value FROM schema_meta WHERE key='active_job')""", (name,)).fetchone()
+        if row:
+            path = self.path.parent / row[0]
+            if not path.is_symlink() and path.resolve().is_relative_to(self.path.parent.resolve()):
+                return path
+        return None
+
     def stage(self, name, total, completed=0, failed=0, degraded=0, *, state='running'):
         with self._write():
             self._assert_fence()

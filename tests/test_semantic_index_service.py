@@ -79,6 +79,37 @@ class SemanticIndexServiceReuseTests(unittest.TestCase):
                         self.service.embed_active_chunks([_make_chunk('invalid', 'test')])
                 self.assertIsNone(self.service._vector_record_store.get('invalid', self.profile_hash))
 
+    def test_rejected_input_isolated_and_successful_neighbors_persist(self):
+        from unittest.mock import patch
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingInputError
+
+        original = self.model.embed_requests
+        chunks = [_make_chunk(str(index), str(index)) for index in range(32)]
+
+        def embed(requests):
+            if any(request.text == "13" for request in requests):
+                raise EmbeddingInputError("rejected")
+            return original(requests)
+
+        with patch.object(self.model, "embed_requests", side_effect=embed) as model:
+            report = self.service.embed_active_chunks(chunks)
+        self.assertEqual(report.rejected_chunk_ids, ("13",))
+        self.assertEqual(report.expected_vector_count, 31)
+        self.assertEqual(report.embedded_count, 31)
+        self.assertLessEqual(model.call_count, 11)
+        self.assertIsNone(self.store.get("13", self.profile_hash))
+
+    def test_endpoint_failure_is_not_an_input_skip(self):
+        from unittest.mock import patch
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError
+
+        with patch.object(self.model, "embed_requests", side_effect=EmbeddingEndpointError("offline")) as model:
+            with self.assertRaises(SemanticIndexServiceError) as failure:
+                self.service.embed_active_chunks([_make_chunk("one", "test")])
+        self.assertIsInstance(failure.exception.__cause__, EmbeddingEndpointError)
+        self.assertEqual(model.call_count, 1)
+        self.assertIsNone(self.store.get("one", self.profile_hash))
+
     def test_pdf_segments_embed_all_text_and_reuse_canonical_identity(self):
         from dataclasses import replace
         from pi_platform.core.retrieval.semantic_index_service import decode_vector_payload

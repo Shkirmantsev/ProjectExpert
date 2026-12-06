@@ -44,6 +44,7 @@ from pi_platform.adapters.runtime.usearch_dense_index import (
     compute_source_generation,
 )
 from pi_platform.ports.retrieval.embedding_model import (
+    EmbeddingInputError,
     EmbeddingModelError,
     EmbeddingModelPort,
     EmbeddingRequest,
@@ -71,6 +72,10 @@ __all__ = [
 
 class SemanticIndexServiceError(RuntimeError):
     """Raised when the semantic index service cannot satisfy a request."""
+
+
+class EmbeddingIsolationLimit(SemanticIndexServiceError):
+    """Too many permanent failures to isolate safely in one batch."""
 
 
 class CrossProfileInsertRejected(SemanticIndexServiceError):
@@ -134,6 +139,7 @@ class IndexingReport:
     expected_vector_count: int
     persisted_chunk_ids: tuple[str, ...] = ()
     removed_chunk_ids: tuple[str, ...] = ()
+    rejected_chunk_ids: tuple[str, ...] = ()
 
 
 class CountingEmbeddingModel(EmbeddingModelPort):
@@ -332,6 +338,29 @@ class SemanticIndexService:
     def embedding_profile_hash(self) -> str:
         return self._embedding_profile_hash
 
+    def _embed_with_isolation(self, requests):
+        budget = 16
+
+        def embed(group):
+            nonlocal budget
+            try:
+                result = self._embedding_model.embed_requests(group)
+            except EmbeddingInputError:
+                if len(group) == 1:
+                    return [None]
+                if budget == 0:
+                    raise EmbeddingIsolationLimit("embedding input isolation budget exhausted") from None
+                budget -= 1
+                middle = len(group) // 2
+                return embed(group[:middle]) + embed(group[middle:])
+            except EmbeddingModelError as exc:
+                raise SemanticIndexServiceError(f"embedding model raised for batch: {exc}") from exc
+            if len(result) != len(group) or any(vector is None for vector in result):
+                raise SemanticIndexServiceError("embedding batch returned an invalid response")
+            return list(result)
+
+        return embed(requests)
+
     def embed_active_chunks(
         self,
         chunks: Sequence[ActiveChunk],
@@ -371,6 +400,7 @@ class SemanticIndexService:
         reused: list[str] = []
         embedded: list[str] = []
         skipped: list[str] = []
+        rejected: list[str] = []
         retrieval_text_hashes: list[str] = []
         active_chunk_ids: list[str] = []
         seen_chunk_ids: set[str] = set()
@@ -425,19 +455,15 @@ class SemanticIndexService:
                 requests.extend(EmbeddingRequest(text=text, role=EmbeddingRole.DOCUMENT,
                     task=EmbeddingTask.SEARCH, image_path=chunk.image_path) for text in texts)
             vectors = []
-            try:
-                for offset in range(0, len(requests), window_size):
-                    group = requests[offset:offset + window_size]
-                    result = self._embedding_model.embed_requests(group)
-                    if len(result) != len(group):
-                        raise SemanticIndexServiceError("embedding batch returned incompatible cardinality")
-                    vectors.extend(result)
-            except EmbeddingModelError as exc:
-                raise SemanticIndexServiceError(f"embedding model raised for batch: {exc}") from exc
+            for offset in range(0, len(requests), window_size):
+                vectors.extend(self._embed_with_isolation(requests[offset:offset + window_size]))
             records = []
             for chunk, (offset, count) in zip(misses, spans):
-                parts = [self._validate_vector(vector, chunk.chunk_id)
-                         for vector in vectors[offset:offset + count]]
+                chunk_vectors = vectors[offset:offset + count]
+                if any(vector is None for vector in chunk_vectors):
+                    rejected.append(chunk.chunk_id)
+                    continue
+                parts = [self._validate_vector(vector, chunk.chunk_id) for vector in chunk_vectors]
                 vector = parts[0]
                 if count > 1:
                     vector = [sum(values) / count for values in zip(*parts)]
@@ -476,9 +502,25 @@ class SemanticIndexService:
                         self._dense_index.index_chunk(chunk.chunk_id, vector, dict(chunk.metadata))
             except ANNIndexError as exc:
                 raise SemanticIndexServiceError("dense index rejected an embedding batch") from exc
-            embedded.extend(chunk.chunk_id for chunk in misses)
+            embedded.extend(record.chunk_id for record in records)
             if self._progress_callback is not None:
                 self._progress_callback(start + len(batch), len(unique_chunks))
+
+        if rejected:
+            rejected_ids = set(rejected)
+            # Repository chunks carry their source identity. Exclude the whole
+            # source so exact, graph and portable publication can use the same
+            # selection. Its good vectors remain reusable on a later refresh.
+            rejected_sources = {chunk.metadata.get("sourcePath") for chunk in unique_chunks
+                                if chunk.chunk_id in rejected_ids and chunk.metadata.get("sourcePath")}
+            retained = []
+            for chunk in unique_chunks:
+                if chunk.chunk_id in rejected_ids or chunk.metadata.get("sourcePath") in rejected_sources:
+                    self._dense_index.delete_chunk(chunk.chunk_id)
+                else:
+                    retained.append(chunk)
+            active_chunk_ids = [chunk.chunk_id for chunk in retained]
+            retrieval_text_hashes = [chunk.retrieval_text_hash for chunk in retained]
 
         # Compute the deterministic generation identifier. The
         # generation includes every chunk id and retrieval text
@@ -509,10 +551,11 @@ class SemanticIndexService:
         return IndexingReport(
             reused_count=len(reused),
             embedded_count=len(embedded),
-            skipped_count=len(skipped),
+            skipped_count=len(skipped) + len(rejected),
             source_generation=new_generation,
             expected_vector_count=len(active_chunk_ids),
             persisted_chunk_ids=tuple(active_chunk_ids),
+            rejected_chunk_ids=tuple(rejected),
             removed_chunk_ids=(),
         )
 

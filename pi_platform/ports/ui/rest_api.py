@@ -114,12 +114,14 @@ class SourceRecord:
 @dataclass(frozen=True)
 class SourcesResult:
     sources: Sequence[SourceRecord] = ()
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)
 class GraphResult:
     nodes: Sequence[Any] = ()
     edges: Sequence[Any] = ()
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)
