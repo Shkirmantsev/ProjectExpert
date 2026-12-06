@@ -70,6 +70,47 @@ class RuntimeCheckpointTests(unittest.TestCase):
         with self.assertRaises(CheckpointError):
             verify_checkpoint(self.destination, profile='other')
 
+    def test_managed_archive_streams_clean_runtime_without_staging_a_second_copy(self):
+        from pi_platform.adapters.runtime.runtime_checkpoint_export import create
+        from pi_platform.core.runtime import runtime_checkpoint as module
+
+        target = self.root / 'repo'
+        target.mkdir()
+        cache = target / '.project-intelligence-cache'
+        self.cache.rename(cache)
+        stream = io.BytesIO()
+        with patch.object(module.shutil, 'copyfile', side_effect=AssertionError('unexpected staged copy')):
+            create(target, stream)
+        self.assertFalse(list((cache / 'checkpoints').glob('.export-*')))
+        stream.seek(0)
+        manifest = extract_checkpoint(stream, self.destination)
+        self.assertIn('runtime.db', manifest['files'])
+        with closing(sqlite3.connect(self.destination / 'runtime.db')) as db:
+            self.assertEqual(db.execute('SELECT text FROM evidence').fetchall(), [('searchable evidence',)])
+
+    def test_managed_archive_preserves_wal_frames_pinned_by_reader(self):
+        from pi_platform.adapters.runtime.runtime_checkpoint_export import create
+
+        target = self.root / 'repo'
+        target.mkdir()
+        cache = target / '.project-intelligence-cache'
+        self.cache.rename(cache)
+        path = cache / 'runtime.db'
+        self.assertTrue(path.is_file())
+        with closing(sqlite3.connect(path)) as reader, closing(sqlite3.connect(path)) as writer:
+            reader.execute('BEGIN')
+            self.assertEqual(reader.execute('SELECT count(*) FROM evidence').fetchone(), (1,))
+            with writer:
+                writer.execute("INSERT INTO evidence VALUES ('new WAL evidence')")
+            stream = io.BytesIO()
+            create(target, stream)
+            self.assertEqual(reader.execute('SELECT count(*) FROM evidence').fetchone(), (1,))
+        stream.seek(0)
+        extract_checkpoint(stream, self.destination)
+        with closing(sqlite3.connect(self.destination / 'runtime.db')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM evidence').fetchone(), (2,))
+        self.assertFalse(list((cache / 'checkpoints').glob('.export-*')))
+
     def test_corruption_and_unlisted_files_rejected(self):
         RuntimeCheckpointService(self.cache).create(self.destination)
         artifact = self.destination / 'objects/hash'

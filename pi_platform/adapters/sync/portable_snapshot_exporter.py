@@ -1,5 +1,6 @@
 """Project a published production generation, stage privately, publish root last."""
 from contextlib import closing
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -7,8 +8,8 @@ import shutil
 import sqlite3
 import uuid
 
-from .portable_format import ROOT, PortableSnapshotError, add_record, confined, decode, read_bounded, sha, snapshot_budget, spool, write_snapshot
-from .portable_snapshot_reader import eligible_path, validate_payload, verified_snapshot
+from .portable_format import ROOT, PortableSnapshotError, add_record, confined, decode, read_bounded, read_snapshot, sha, snapshot_budget, spool, write_snapshot
+from .portable_snapshot_reader import eligible_path, validate_payload, validate_payload_body, validate_plan, verified_snapshot
 
 
 def _version(target, *, include_portable=True):
@@ -51,6 +52,20 @@ def stage_export(target, cache_root, *, include_vectors=False, cap=None):
     if not 1024 * 1024 <= cap <= 16 * 1024 * 1024:
         raise PortableSnapshotError('Portable shard cap must be 1 through 16 MiB')
     maximum_total, maximum_files = snapshot_budget()
+    # The canonical spool and installed-stage JSON coexist. Estimate both
+    # before creating either directory, including float32-to-JSON expansion.
+    def size(path):
+        return path.stat().st_size if path.is_file() else 0
+
+    production = cache_root / 'indexing-state.sqlite'
+    estimate = size(production) + size(production.with_name(production.name + '-wal'))
+    if include_vectors:
+        vectors = cache_root / 'indexes' / 'embeddings.sqlite'
+        estimate += 6 * (size(vectors) + size(vectors.with_name(vectors.name + '-wal')))
+    required = 256 * 1024**2 + 2 * min(maximum_total, estimate)
+    available = shutil.disk_usage(cache_root).free
+    if available < required:
+        raise PortableSnapshotError(f'Insufficient disk space for Git export: need {required} bytes free, have {available}')
     staging = cache_root / 'portable-staging' / uuid.uuid4().hex
     staging.mkdir(parents=True, mode=0o700)
     try:
@@ -124,8 +139,10 @@ def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_t
                        'exportedSourceCount': source_count, 'safeContextCount': context_count, 'completeForExportableScope': True}
                        if context_count else {'kind': 'eligible-sources-only', 'policyVersion': 'safe-source-export/1',
                        'exportedSourceCount': source_count, 'completeForExportableScope': True}))
-        with verified_snapshot(knowledge, cache_root) as (_, verified):
-            pass
+            validate_plan(db, descriptor)
+        verified = read_snapshot(knowledge, None, max_total=maximum_total, max_files=maximum_files)
+        if verified['snapshotId'] != descriptor['snapshotId']:
+            raise PortableSnapshotError('Staged portable snapshot differs from the verified records')
         if (version != _version(target) or input_version != _version(target, include_portable=False)
                 or generation != _active(production) or policy_hash != sha(encode(source_reviews(cache_root)))):
             raise PortableSnapshotError('Source version moved during portable export')
@@ -190,41 +207,48 @@ def _export_vectors(db, cache_root):
     with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as vectors:
         vectors.execute('BEGIN')
         projection_table = vectors.execute("SELECT 1 FROM sqlite_master WHERE name='portable_pdf_projections'").fetchone()
-        for cid, content_hash, text_hash, original_id, original_content in db.execute(query):
-            context_projection = original_id is not None
-            original_id = original_id or cid
-            original_content = original_content or content_hash
-            rows = vectors.execute('''SELECT chunk_id,embedding_profile_hash,content_hash,
+        chunks = iter(db.execute(query))
+        while batch := list(islice(chunks, 256)):
+            ids = sorted({original_id or cid for cid, _, _, original_id, _ in batch})
+            placeholders = ','.join('?' for _ in ids)
+            rows = vectors.execute(f'''SELECT chunk_id,embedding_profile_hash,content_hash,
                 model_revision,dimension,normalization,vector_payload,
                 created_from_retrieval_text_hash,created_at FROM embeddings
-                WHERE chunk_id=? ORDER BY embedding_profile_hash''', (original_id,))
-            matches = 0
+                WHERE chunk_id IN ({placeholders}) ORDER BY chunk_id,embedding_profile_hash''', ids)
+            by_chunk = {}
             for row in rows:
-                record = SqliteVectorRecordStore._record_from_row(row)
-                profile = record.embedding_profile_hash
-                if record.content_hash != original_content:
-                    continue
-                if context_projection:
-                    if record.created_from_retrieval_text_hash != text_hash:
-                        continue  # Opaque pixels or different contextual input stay local.
-                    from dataclasses import replace
-                    record = replace(record, chunk_id=cid, content_hash=content_hash)
-                body = encode_record(record)
-                if record.created_from_retrieval_text_hash != text_hash:
-                    pdf = db.execute('SELECT image_hash FROM pdf_vector_chunks WHERE id=?', (cid,)).fetchone()
-                    projection = vectors.execute('SELECT body FROM portable_pdf_projections WHERE chunk_id=? AND profile=? AND projection_hash=?',
-                        (cid, profile, record.created_from_retrieval_text_hash)).fetchone() if projection_table and pdf else None
-                    if projection is None:
+                by_chunk.setdefault(row[0], []).append(row)
+            for cid, content_hash, text_hash, original_id, original_content in batch:
+                context_projection = original_id is not None
+                original_id = original_id or cid
+                original_content = original_content or content_hash
+                matches = 0
+                for row in by_chunk.get(original_id, ()):
+                    record = SqliteVectorRecordStore._record_from_row(row)
+                    profile = record.embedding_profile_hash
+                    if record.content_hash != original_content:
                         continue
-                    value = json.loads(projection[0])
-                    from .portable_pdf_vectors import validate_projection
-                    validate_projection(value, canonical_hash=text_hash, image_hash=pdf[0], expected=record.created_from_retrieval_text_hash)
-                    body['projection'] = value
-                validate_payload(json.dumps(body).encode())
-                add_record(db, 'vector', profile + ':' + cid, body)
-                matches += 1
-            if not matches and not context_projection:
-                raise PortableSnapshotError('No exact retrieval-text vector for an eligible chunk; use standard mode')
+                    if context_projection:
+                        if record.created_from_retrieval_text_hash != text_hash:
+                            continue  # Opaque pixels or different contextual input stay local.
+                        from dataclasses import replace
+                        record = replace(record, chunk_id=cid, content_hash=content_hash)
+                    body = encode_record(record)
+                    if record.created_from_retrieval_text_hash != text_hash:
+                        pdf = db.execute('SELECT image_hash FROM pdf_vector_chunks WHERE id=?', (cid,)).fetchone()
+                        projection = vectors.execute('SELECT body FROM portable_pdf_projections WHERE chunk_id=? AND profile=? AND projection_hash=?',
+                            (cid, profile, record.created_from_retrieval_text_hash)).fetchone() if projection_table and pdf else None
+                        if projection is None:
+                            continue
+                        value = json.loads(projection[0])
+                        from .portable_pdf_vectors import validate_projection
+                        validate_projection(value, canonical_hash=text_hash, image_hash=pdf[0], expected=record.created_from_retrieval_text_hash)
+                        body['projection'] = value
+                    validate_payload_body({key: value for key, value in body.items() if key != 'vector'})
+                    add_record(db, 'vector', profile + ':' + cid, body)
+                    matches += 1
+                if not matches and not context_projection:
+                    raise PortableSnapshotError('No exact retrieval-text vector for an eligible chunk; use standard mode')
 
 
 def changed_paths(staged, current, paths):

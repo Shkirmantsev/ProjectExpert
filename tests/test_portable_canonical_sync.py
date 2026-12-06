@@ -377,6 +377,25 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(warm.extra['portable_import']['reusedLocalSources'], 2)
         self.assertEqual(warm.extra['portable_import']['importedVectors'], 0)
 
+    def test_export_staging_validates_without_spooling_its_own_output_again(self):
+        self.publish_runtime(self.build())
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.spool', wraps=spool) as stage_spool, \
+                patch('pi_platform.adapters.sync.portable_snapshot_reader.spool',
+                      side_effect=AssertionError('staged bytes were re-spooled')):
+            proposal = self.stage(vectors=True)
+        self.assertEqual(stage_spool.call_count, 1)
+        self.assertTrue(proposal['snapshotId'])
+
+    def test_export_space_preflight_leaves_no_spool_or_stage(self):
+        self.publish_runtime(self.build())
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.shutil.disk_usage',
+                   return_value=shutil._ntuple_diskusage(1024, 1024, 0)):
+            with self.assertRaisesRegex(PortableSnapshotError, 'Insufficient disk space for Git export'):
+                self.stage(vectors=True)
+        cache = self.root / '.project-intelligence-cache'
+        self.assertFalse(list((cache / 'portable-staging').glob('*')))
+        self.assertFalse(list((cache / 'portable-work').glob('*')))
+
     def test_verified_portable_receipt_avoids_spooling_and_detects_corrupt_shard(self):
         self.publish_runtime(self.build())
         self.publish(self.stage(vectors=True))

@@ -309,6 +309,34 @@ func backupContext(ctx context.Context, c Config, kit string) (result error) {
 	defer lock.Close()
 	return backupLocked(ctx, c, kit)
 }
+func checkpointBytes(checkpoint Checkpoint) int64 {
+	var total int64
+	for _, file := range checkpoint.Files {
+		total += file.Size
+	}
+	return total
+}
+
+func checkBackupSpace(root, kit string, available func(string) (uint64, error)) error {
+	var previous struct {
+		Bytes int64 `json:"size_bytes"`
+	}
+	if data, err := os.ReadFile(filepath.Join(kit, "workspace-backup-status.json")); err == nil {
+		if json.Unmarshal(data, &previous) != nil || previous.Bytes < 0 || previous.Bytes > 20*1024*1024*1024 {
+			previous.Bytes = 0
+		}
+	}
+	free, err := available(root)
+	if err != nil {
+		return fmt.Errorf("cannot check free space at runtime backup destination: %w", err)
+	}
+	required := uint64(previous.Bytes) + 256*1024*1024
+	if free < required {
+		return fmt.Errorf("insufficient free disk space for runtime backup: need %d bytes, have %d", required, free)
+	}
+	return nil
+}
+
 func backupLocked(ctx context.Context, c Config, kit string) error {
 	if os.Getenv("PI_RUNTIME_BACKUP") == "off" {
 		return nil
@@ -328,6 +356,11 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if e != nil {
 		return e
 	}
+	if e := checkBackupSpace(root, kit, freeBytes); e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
 	temporary, e := os.MkdirTemp(root, ".incomplete-")
 	if e != nil {
 		return e
@@ -369,7 +402,7 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if e = syncDirectory(root); e != nil {
 		return e
 	}
-	if e = save(filepath.Join(kit, "workspace-backup-status.json"), map[string]any{"last_backup": time.Now().UTC(), "generation": m.Generation, "path": final}); e != nil {
+	if e = save(filepath.Join(kit, "workspace-backup-status.json"), map[string]any{"last_backup": time.Now().UTC(), "generation": m.Generation, "path": final, "size_bytes": checkpointBytes(m)}); e != nil {
 		return e
 	}
 	// Host acknowledgment follows verification and the final rename.
@@ -385,14 +418,8 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 		path  string
 		bytes int64
 	}
-	size := func(checkpoint Checkpoint) int64 {
-		var total int64
-		for _, file := range checkpoint.Files {
-			total += file.Size
-		}
-		return total
-	}
-	valid := []retainedBackup{{path: final, bytes: size(m)}}
+
+	valid := []retainedBackup{{path: final, bytes: checkpointBytes(m)}}
 	total := valid[0].bytes
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -401,7 +428,7 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 		path := filepath.Join(root, entry.Name())
 		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && path != final {
 			if checkpoint, err := verifyBackupContext(ctx, path); err == nil {
-				bytes := size(checkpoint)
+				bytes := checkpointBytes(checkpoint)
 				valid = append(valid, retainedBackup{path: path, bytes: bytes})
 				total += bytes
 			}

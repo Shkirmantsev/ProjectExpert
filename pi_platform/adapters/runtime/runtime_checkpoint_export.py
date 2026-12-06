@@ -5,6 +5,7 @@ with bounded sizes, exact allowlists and checksum verification before restore.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -57,14 +58,33 @@ def create(target: Path, stream):
     checkpoint_root = cache / 'checkpoints'
     from ..fs.owned_job_directory import owned_job_directory
     with owned_job_directory(checkpoint_root, '.export-') as temporary:
-        path = temporary / 'snapshot'
-        with ProjectLock(project_id, root=cache / 'locks').acquire(timeout_seconds=120):
-            with WorkspaceSyncFence(target).lease():
-                RuntimeCheckpointService(cache).create(path)
-        with tarfile.open(fileobj=stream, mode='w|', format=tarfile.PAX_FORMAT) as archive:
-            for file in sorted(path.rglob('*')):
-                if file.is_file():
-                    archive.add(file, arcname=file.relative_to(path).as_posix(), recursive=False)
+        with tarfile.open(fileobj=stream, mode='w|', format=tarfile.PAX_FORMAT,
+                          bufsize=1024 * 1024, copybufsize=1024 * 1024) as archive:
+            def emit_file(relative, path, size, check_deadline):
+                digest = hashlib.sha256()
+                with path.open('rb') as source:
+                    class HashingReader:
+                        def read(self, length):
+                            check_deadline()
+                            block = source.read(length)
+                            digest.update(block)
+                            return block
+                    info = tarfile.TarInfo(relative)
+                    info.mode, info.size = 0o600, size
+                    archive.addfile(info, HashingReader())
+                return digest.hexdigest()
+
+            def emit_manifest(manifest):
+                data = json.dumps(manifest, sort_keys=True).encode()
+                if len(data) > 16 * 1024**2:
+                    raise CheckpointError('Oversized checkpoint manifest')
+                info = tarfile.TarInfo('checkpoint-manifest.json')
+                info.mode, info.size = 0o600, len(data)
+                archive.addfile(info, io.BytesIO(data))
+
+            with ProjectLock(project_id, root=cache / 'locks').acquire(timeout_seconds=120):
+                with WorkspaceSyncFence(target).lease():
+                    RuntimeCheckpointService(cache).stream(temporary, emit_file, emit_manifest)
         atomic_json(cache / 'checkpoint-status.json', {
             'last_checkpoint': datetime.now(timezone.utc).isoformat(), 'error': None,
             'state': 'streamed-awaiting-host-verification',

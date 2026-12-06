@@ -174,3 +174,17 @@ func TestScheduledBackupSkipsRecentAndUnchangedAfterRestart(t *testing.T) {
 		t.Fatalf("changed generation: probes=%d writes=%d", probes, writes)
 	}
 }
+
+func TestBackupPreflightUsesLastVerifiedSize(t *testing.T) {
+	root, kit := t.TempDir(), t.TempDir()
+	path := filepath.Join(kit, "workspace-backup-status.json")
+	if err := save(path, map[string]int64{"size_bytes": 4 * 1024 * 1024 * 1024}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBackupSpace(root, kit, func(string) (uint64, error) { return 4 * 1024 * 1024 * 1024, nil }); err == nil {
+		t.Fatal("backup admitted without its safety reserve")
+	}
+	if err := checkBackupSpace(root, kit, func(string) (uint64, error) { return 5 * 1024 * 1024 * 1024, nil }); err != nil {
+		t.Fatal(err)
+	}
+}

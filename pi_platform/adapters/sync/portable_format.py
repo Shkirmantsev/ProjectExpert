@@ -1,4 +1,5 @@
 """Bounded, deterministic text snapshots; no live database is a portable artifact."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -256,6 +257,7 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
         seen.add(relative)
         total += len(expected)
         files += 1
+    pending_shards = []
     def visit(desc, depth):
         nonlocal total, files, records
         if depth > 32 or not isinstance(desc, dict):
@@ -273,20 +275,12 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
         try:
             path = confined(root, relative)
             if db is None and kind == 'shard':
-                digest = hashlib.sha256()
-                size = 0
-                with path.open('rb') as stream:
-                    for block in iter(lambda: stream.read(1024 * 1024), b''):
-                        size += len(block)
-                        if size > cap:
-                            raise PortableSnapshotError('Oversized portable file')
-                        digest.update(block)
+                size, count = desc.get('bytes'), desc.get('records')
+                if (type(size) is not int or not 1 <= size <= cap or total + size > max_total
+                        or type(count) is not int or count < 0):
+                    raise PortableSnapshotError('Invalid portable shard size, budget or count')
+                pending_shards.append((path, relative, size, desc['sha256']))
                 total += size
-                if total > max_total or size != desc.get('bytes') or digest.hexdigest() != desc['sha256']:
-                    raise PortableSnapshotError(f'Portable checksum/size/budget mismatch: {relative}')
-                count = desc.get('records')
-                if type(count) is not int or count < 0:
-                    raise PortableSnapshotError('Invalid portable shard count')
                 records += count
                 return
             raw = read_bounded(path, cap)
@@ -323,4 +317,30 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
             raise PortableSnapshotError('Portable root record count mismatch')
     except (KeyError, TypeError) as exc:
         raise PortableSnapshotError('Malformed portable snapshot structure') from exc
+    if pending_shards:
+        def verify_shard(shard):
+            path, relative, expected_size, expected_hash = shard
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with path.open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        size += len(block)
+                        if size > expected_size:
+                            break
+                        digest.update(block)
+            except OSError as exc:
+                raise PortableSnapshotError(f'Missing portable file: {relative}') from exc
+            if size != expected_size or digest.hexdigest() != expected_hash:
+                raise PortableSnapshotError(f'Portable checksum/size/budget mismatch: {relative}')
+
+        workers = min(4, os.cpu_count() or 1, len(pending_shards))
+        if workers == 1:
+            for shard in pending_shards:
+                verify_shard(shard)
+        else:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='portable-shard') as pool:
+                for start in range(0, len(pending_shards), workers * 2):
+                    for _ in pool.map(verify_shard, pending_shards[start:start + workers * 2]):
+                        pass
     return {**body, 'totalBytes': total, 'fileCount': files, 'paths': sorted({ROOT, *seen})}
