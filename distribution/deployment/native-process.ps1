@@ -94,11 +94,13 @@ function Get-OwnedNativeRuntime([string]$Cache) {
         if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $allowed = $true; break }
     }
     if (-not $allowed) { throw 'native_identity_unavailable: executable is outside the kit runtime roots' }
-    if ($identity.startedFileTime) {
-        $started = [long]$identity.startedFileTime
+    $fileTime = $identity.PSObject.Properties['startedFileTime']
+    if ($fileTime -and $fileTime.Value) {
+        $started = [long]$fileTime.Value
     } else {
-        if (-not $identity.startedUtc) { throw 'native_identity_invalid: missing process creation time' }
-        $stamp = $identity.startedUtc
+        $utc = $identity.PSObject.Properties['startedUtc']
+        if (-not $utc -or -not $utc.Value) { throw 'native_identity_invalid: missing process creation time' }
+        $stamp = $utc.Value
         if ($stamp -isnot [DateTime]) {
             $stamp = [DateTime]::Parse([string]$stamp, [Globalization.CultureInfo]::InvariantCulture,
                 [Globalization.DateTimeStyles]::RoundtripKind)

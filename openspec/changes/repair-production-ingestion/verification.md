@@ -107,3 +107,22 @@ The resumable production coordinator test chooses Gemma mode with asset-free
 test inference, publishes two good sources with one zero-byte image recorded as
 `invalid_media`, and verifies strict mode rejects the same input. Nonempty
 corrupt media and physical inference remain outside this regression result.
+
+## Migration review follow-up evidence
+
+- The typed-error regression tests distinguish a media HTTP 422 from a server
+  HTTP 503. With one rejection among 32 requests the remaining 31 vectors
+  persist in at most 11 calls. Integration tests exercise both completeness modes.
+- Lifecycle tests swap a published generation during a request and verify its
+  original graph and source views. Additional tests cover MCP task context,
+  entity lookup and version reporting during refresh and strict mutation gating.
+- Checkpoint tests verify direct v1 streaming, preservation of committed WAL
+  frames pinned by a reader, and cleanup. Git tests prove one staging spool and
+  no staging/spool allocation when free-space preflight refuses an export.
+- A local synthetic exact-FTS comparison used 25,000 chunks (~17.8 MB database),
+  one edit and three repeats. Median rebuild time was 0.612 seconds and median
+  seeded update time was 0.579 seconds. This is a local SQLite result, with
+  physical runtime, storage and representative corpus measurements outstanding.
+- The same scale with five repeats measured in-process sparse update at 0.009
+  seconds median and a fresh sparse build at 0.491 seconds median, with matching
+  result scores for the edited text. This excludes embedding, SQL, and disk I/O.

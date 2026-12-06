@@ -63,21 +63,6 @@ When the platform encodes the same text once with query role and once with docum
 Then the two vectors differ
 And neither call site constructed a model-specific prompt
 
-### Requirement: text and image loading
-
-The production Gemma binding MUST retain the vision encoder needed for image
-embeddings. Text inputs and supported repository images or extracted PDF figure
-images MUST use the actual model; image bytes MUST NOT be replaced by filenames
-or silently discarded. Audio/video ingestion is outside this binding's contract.
-
-#### Scenario: image pixels participate in embeddings
-
-Given the production profile selects Gemma with its vision components loaded
-When two different supported images are embedded
-Then their pixel content is passed to the model
-And the outputs are normalized 512-dimensional vectors
-And changing image bytes invalidates the cached image embedding.
-
 ### Requirement: numeric policy
 
 The platform MUST use float32 on CPU and bfloat16 on supported

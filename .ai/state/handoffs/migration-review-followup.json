@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Use existing bounded monitor retries for typed endpoint failures and source-level exclusions for permanent input rejections"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Record synthetic FTS and sparse timing; document physical acceptance and storage format gaps"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-06T18:10:16+00:00",
+    "id": "migration-review-followup",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-06T18:37:30+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Isolate rejected embedding inputs without hiding endpoint failures; verify publication, disk and launcher improvements"
+    ],
+    "goal": "Implement verified migration review follow-ups",
+    "openspec_change": "repair-production-ingestion",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full Linux harness check passed, including live Docker Compose topology fixtures; Windows execution and physical hardware acceptance remain in OpenSpec"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

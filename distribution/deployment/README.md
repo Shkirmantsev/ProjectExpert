@@ -602,8 +602,12 @@ minimum, `PI_RUNTIME_BACKUP_RETENTION` to keep 1–32 verified copies (default 1
 subject to the existing disk budget), or `PI_RUNTIME_BACKUP_DIR` to put backups
 on a different host disk. `PI_RUNTIME_BACKUP=off` disables backup creation.
 Choose the destination before releasing a kit to a disk-constrained machine.
-Scheduled backups are still full checkpoints. Stop cancels a supervised backup
-before verified publication and preserves the previous checkpoint.
+Each backup is a full v1 checkpoint on the host. The helper checks host space
+before starting. Stable files and checkpointed SQLite databases stream directly
+out of the runtime volume. If a reader pins SQLite WAL pages, the service stages
+a standalone copy of that database only, removes it after streaming, and
+preserves the previous verified checkpoint if verification fails. Stopping the
+supervisor cancels an in-flight backup before publication.
 
 The default supervisor is session-only. For explicit per-user login startup, run `bash workspace-autostart.sh install` on Linux (systemd user session) or `./workspace-autostart.ps1 -Action Install` on Windows (Task Scheduler). These commands register a task only when invoked; launchers never register one. Remove using `uninstall` / `-Action Uninstall`. Linux login startup does not imply system-wide lingering. Windows native login execution requires platform acceptance testing.
 

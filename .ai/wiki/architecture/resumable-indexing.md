@@ -29,9 +29,14 @@ Fresh source and kit defaults now use resumable indexing, parallel parsing and
 bounded embedding batches; explicit legacy settings remain supported. Deployment Make targets allow isolated file errors by default through
 `ALLOW_SKIPPED_SOURCES=1`. Operators can require complete indexing with
 `ALLOW_SKIPPED_SOURCES=0`.
-The fenced source stage records indexed and skipped totals before embedding.
-The validated local candidate serves search and MCP with that coverage; Git
-export requires zero skips.
+The fenced source stage records indexed and skipped totals, including definitive
+runtime input rejections. Permissive Git export carries the source coverage and
+selects only indexed sources. Strict Git export requires complete coverage.
+A bounded worker can build exact, graph and sparse artifacts while embeddings
+run. Warm sparse updates reuse unchanged tokenized documents in the serving process.
+An incremental FTS build seeds a private clone, changes only affected rows,
+and promotes the closed candidate without creating a second database copy.
+Search, task context, and UI graph and source reads share one published generation.
 
 For supported text adapters, strict UTF-8 and BOM handling precede automatic
 Windows-1251 and Windows-1252 fallback. The decoder records the selected
@@ -46,7 +51,6 @@ missing. The licensed inventory is reviewed; actual registry publication remains
 trusted-merge flow: computed reviewed-manifest hash, reuse/build/push, immutable
 job outputs and generated matching-kit binding without a second metadata PR.
 Full offline OCI asset release,
-hardware acceptance, automatic artifact GC
-and stale-version-safe last-good UI serving remain unverified or unimplemented;
+hardware acceptance and automatic artifact GC remain open;
 the operator guide enumerates these differences from the supplied full design.
 Do not infer production performance or complete release readiness from unit tests.

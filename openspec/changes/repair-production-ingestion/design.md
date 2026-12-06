@@ -12,3 +12,41 @@ The source inventory already contains a content digest. An empty image is
 classified using the empty-byte digest before media projection, which avoids
 an extra file read and prevents admission to an embedding batch. Genuine
 model and transport failures retain their separate behavior.
+
+## Migration review follow-up
+
+Classified input errors trigger at most 16 splits per request window. Valid
+vectors are persisted under their existing profile. A rejected source is removed
+from the candidate's dense, exact, sparse and graph selection and from portable
+export admission. The parsed source and compatible vectors remain available to a
+later attempt. Endpoint failures use the monitor's existing bounded retry policy.
+
+The serving adapter swaps retrieval, graph, sources, version and policy in one
+handle. The UI source and graph views and MCP task context report their serving
+generation. Exact-version reads and mutations still pass the strict gate during
+refresh. Dependency research and placeholder MCP tools have independent
+contracts and do not claim pinned behavior.
+
+Exact, graph and sparse construction can overlap inference under the parallel indexing
+budget. Exact FTS seeds from the previous artifact, scans for changed or removed
+rows, and promotes the closed working database. It still copies one SQLite file. The
+in-process sparse candidate reuses tokenized documents from the previous runtime
+and rebuilds after a service restart.
+Portable v2 keeps its hash-prefix buckets and byte encoding. Warm verification
+hashes shards with up to four workers. Each dense build reuses one scoped SQLite
+connection with short transactions. Vector export groups SQLite lookups and
+checks metadata without another numeric-array JSON serialization. Staging validates
+records in the original spool and hash-checks its output without replaying it
+into a second SQLite spool. Publication still verifies staged records from disk.
+
+Before Git export the service estimates spool and staging bytes and reserves
+space. Backup checks host free space using the last verified size and streams v1
+records under the generation fence. Only a database with an active WAL that
+cannot be checkpointed needs a temporary standalone copy. The host verifies and
+installs the full checkpoint before pruning. Existing v1 restore remains usable.
+
+Content-addressed incremental host backup, restore rebuild parity without ANN,
+a new Git format, persistent sparse state, Podman support, and representative physical GPU performance
+remain follow-up work. Their acceptance depends on compatibility and hardware
+evidence. The hosted Windows matrix verifies process ownership and shell
+boundaries with fixtures.

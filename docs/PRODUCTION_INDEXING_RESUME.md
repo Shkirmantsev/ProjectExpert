@@ -167,10 +167,14 @@ Release remains blocked on actual packaged SQLite safety verification, real
 pinned llama batching/tokenizer and Docling offline smoke, complete licensed OCI
 assets, physical CPU/CUDA/Vulkan comparisons, Windows PowerShell 5.1/7 with both
 Rancher and Docker Desktop, OS power-loss/disk-full/corruption testing and the
-large-corpus benchmark. The accepted readiness gate also still refuses stale
-cross-version serving during refresh/failure: old artifacts remain intact but
-automatic last-good UI serving requires an explicit version-safe contract change.
-These are material differences from the attachment's complete production target.
+large-corpus benchmark.
+
+During refresh, semantic search, task context, and the UI source and graph views
+may serve a pinned previous generation when HEAD, branch, and retrieval policy
+still match. Responses label the serving generation. Write operations and stale
+requests for an explicit version remain gated. See the
+[follow-up design](../openspec/changes/repair-production-ingestion/design.md#migration-review-follow-up)
+for rejected-input isolation and bounded disk work.
 
 ## Reproducible fixture check
 

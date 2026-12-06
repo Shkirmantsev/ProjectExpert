@@ -16,3 +16,14 @@
 
 - [x] Verify corrupt nonempty image admission independently of model transport.
 - [x] Honor Git ignores for ordinary discovery and carry host decisions into managed mirrors.
+
+## Migration review follow-up
+
+- [x] Isolate runtime-rejected inputs and route endpoint outages through bounded retries.
+- [x] Publish one serving handle and debounce automatic working-tree refreshes.
+- [x] Stream managed v1 checkpoints and preflight local and host free space.
+- [x] Overlap artifact work with inference and reuse prior exact and in-process sparse documents.
+- [x] Batch portable vector lookups and parallelize warm shard verification.
+- [x] Extend hosted Windows coverage across PowerShell versions and Git Bash.
+- [ ] Verify on the physical Windows GPU, Rancher Desktop and WSL2 workload.
+- [ ] Qualify incremental checkpoint/Git formats, persistent sparse deltas and Podman.

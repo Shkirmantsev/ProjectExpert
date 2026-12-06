@@ -166,19 +166,22 @@ alternatives and Windows commands.
 Make startup allows isolated file errors by default. Successfully indexed sources
 remain available to local search and MCP. **Local index** and `/api/v1/indexing-status` show
 indexed and skipped counts. Empty and malformed images are listed as invalid
-media before embedding. Model, configuration, and integrity failures still
+media before embedding. A specific input rejected by the embedding runtime is
+also isolated. Model-server, configuration, and integrity failures still
 block candidate publication. In permissive mode, safe Git export can include
 the successfully indexed sources and records the skipped count. See
 [source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md).
 
-During an update, browser and MCP semantic search can continue from the last
-published index of the same checkout while retrieval policy remains compatible.
-Results identify the previous index. A branch switch, changed confidentiality
-policy or explicit version request can require the new index to finish.
+During an update, browser search, source lists, graph reads, and MCP search and
+task context can use the last published index of the same checkout while the
+retrieval policy remains compatible. Responses identify the serving generation
+and whether an update is in progress. Automatic refreshes coalesce rapid edits.
+Explicit reindexing starts immediately.
 
 For managed workspaces, scheduled runtime backups keep one verified copy by
 default and run at most once per 24 hours when the published generation changes.
-See the [deployment guide](distribution/deployment/README.md#managed-workspace-opt-in)
+Stable runtime files stream to the host without an in-volume copy. The host still
+receives a full checkpoint. See the [deployment guide](distribution/deployment/README.md#managed-workspace-opt-in)
 for retention, destination, and explicit backup commands.
 
 Press `Ctrl+C` to leave the live log view. Stopping keeps your downloaded model
@@ -247,6 +250,7 @@ same name in your shell for a single run:
 | `PI_GPU_DEVICE` | auto-detected | Pins one device, for example `Vulkan1`. It is honoured only when the runtime actually reports that device. |
 | `PI_DOCLING_ENABLED` | `1` | PDF, table and OCR parsing. Set it to `0` to skip that work. |
 | `PI_INDEX_REQUIRE_COMPLETE` | `1` for direct launches | Direct scripts and Compose use this setting. Make uses `ALLOW_SKIPPED_SOURCES`, which defaults to `1`. |
+| `PI_REFRESH_DEBOUNCE_SECONDS` | `5` | Quiet window for automatic refresh. Set to `0` for immediate processing or set up to `60` seconds. |
 | `PI_UI_TOKEN` | unset | Optional bearer passed into the service container. Absent or empty grants administrator access on any bound interface. |
 | `PI_IMAGE` | published production image | Pins the application image. Change it only when you upgrade deliberately. |
 

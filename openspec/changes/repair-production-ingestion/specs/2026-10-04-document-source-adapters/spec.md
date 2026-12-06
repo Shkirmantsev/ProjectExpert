@@ -32,3 +32,15 @@ Image container validation SHALL identify unsupported encodings, corrupt or trun
 - **WHEN** image bytes do not pass validation
 - **THEN** the corrupt file SHALL be recorded as invalid media
 - **AND** permissive completeness SHALL still allow the valid image and text to publish
+
+### Requirement: Isolate definitive embedding input rejections
+
+The server MUST split a batch on a classified input failure within a bounded
+budget. Permissive mode excludes each rejected source from retrieval and export
+coverage. Strict mode blocks the candidate. A server outage MUST remain a
+candidate failure subject to the existing transient retry policy.
+
+#### Scenario: An otherwise valid image is rejected by the model runtime
+- **WHEN** image inference rejects one source inside a mixed indexing batch
+- **THEN** successful neighboring vectors remain reusable
+- **AND** permissive publication excludes the failed source and records the cause
