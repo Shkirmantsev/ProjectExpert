@@ -176,6 +176,12 @@ requests for an explicit version remain gated. See the
 [follow-up design](../openspec/changes/repair-production-ingestion/design.md#migration-review-follow-up)
 for rejected-input isolation and bounded disk work.
 
+A warm Git export stages changed portable v2 objects and reuses unchanged record
+bodies in a private SQLite cache. It still scans and validates the selected
+corpus. Managed runtime backups transmit only missing host blocks after the
+initial incremental checkpoint. The receiver verifies the complete generation
+before pruning older data and can still restore v1 checkpoints.
+
 ## Reproducible fixture check
 
 `python scripts/benchmark_indexing.py` writes a local report for identical generated

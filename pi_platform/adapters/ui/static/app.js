@@ -83,6 +83,8 @@ function formatResult(targetId, result) {
       return (report.state === 'published' ? 'Safe Git files published. Commit and push when you are ready.' : 'Safe export ready for your review.') +
         '\n' + report.sources + ' complete sources · ' + (report.safeContextCount || 0) + ' safe text fragments · ' + (report.excludedSourceCount || 0) + ' sources kept fully or partly local · ' +
         (report.fileCount || 0) + ' text files · ' + ((report.totalBytes || 0) / 1048576).toFixed(2) + ' MiB' +
+        (report.reusedBytes ? '\n' + (report.reusedBytes / 1048576).toFixed(2) + ' MiB reused from existing Git files.' : '') +
+        (report.cleanupPending ? '\nSome obsolete generated files could not be removed yet.' : '') +
         (report.sourceCoverage ? '\n' + report.sourceCoverage.skipped + ' skipped sources are outside this snapshot.' : '') +
         (report.changedPaths && report.changedPaths.length ? '\nChanged files:\n' + report.changedPaths.join('\n') : '\nNo file changes.');
     }

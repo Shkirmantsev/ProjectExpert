@@ -44,6 +44,16 @@ encoding and includes its revision in the source cache and retry identity.
 See [source recovery](../../../docs/PRODUCTION_SOURCE_RECOVERY.md) for
 overrides and operator diagnostics.
 
+Portable Git export reuses byte-identical installed objects and persists
+unchanged canonical record bodies in its private cache. The existing v2 format
+remains the Git interchange contract. Publication verifies content and switches
+the root before removing obsolete generated objects it can attribute to the
+previous root. Unowned and newly restricted objects require review.
+
+Managed checkpoints transmit missing content blocks to a host store and retain
+the v1 restore path. The most recent valid runtime remains recoverable if a new
+checkpoint fails verification. This reduces future WSL writes and host transfer.
+
 Existing operator environments remain preserved, with an explicit preview/backup migration. Source deployment now requires
 verified offline asset seeding and fails closed when release pins/files are
 missing. The licensed inventory is reviewed; actual registry publication remains unverified locally;

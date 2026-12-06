@@ -45,8 +45,28 @@ records under the generation fence. Only a database with an active WAL that
 cannot be checkpointed needs a temporary standalone copy. The host verifies and
 installs the full checkpoint before pruning. Existing v1 restore remains usable.
 
-Content-addressed incremental host backup, restore rebuild parity without ANN,
-a new Git format, persistent sparse state, Podman support, and representative physical GPU performance
-remain follow-up work. Their acceptance depends on compatibility and hardware
-evidence. The hosted Windows matrix verifies process ownership and shell
-boundaries with fixtures.
+Restore rebuild parity without ANN, smaller canonical float32 representations,
+Podman support, and representative physical GPU performance remain follow-up
+work. The hosted Windows matrix verifies process ownership and shell boundaries
+with fixtures.
+
+## Incremental storage
+
+The managed checkpoint wire envelope names SHA-256 blocks of up to 4 MiB.
+The producer streams missing blocks and an ordered file map. Host storage is
+namespaced per workspace, verifies every logical file and the active runtime's
+identity, and publishes the generation marker after the verified blocks are
+durable. Retention removes only unreachable blocks after manifest promotion.
+Restore reassembles the existing v1 tar format before restoring into an inactive
+volume, so pre-existing v1 backups remain usable. V2 backups require the updated
+host agent and the adjacent block store.
+
+The portable exporter keeps the v2 format and hash-prefix buckets. Private
+export and publication verification reuse identical canonical bodies through a
+SQLite record cache. Proposal selections and validation tables are temporary.
+Staging may refer to already installed immutable files when their bytes match
+the expected content. The new root is durable before retiring obsolete files
+owned by the previous snapshot. A private cleanup receipt supports interruption
+recovery. Policy and credential audits still run against retained bytes.
+Complete semantic validation still scans selected records. This design reduces
+writes and host transfer without changing physical WSL disk allocation rules.

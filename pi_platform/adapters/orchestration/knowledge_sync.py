@@ -95,7 +95,7 @@ class KnowledgeSyncCoordinator:
         return {k: v for k, v in result.items() if k in {
             'stagingId', 'snapshotId', 'sources', 'excludedSourceCount', 'excludedReasonCounts',
             'completeForExportableScope', 'completeForLocalIndex', 'sourceCoverage', 'totalBytes', 'fileCount',
-            'vectors', 'changedPaths', 'state', 'cleanupRequired', 'message', 'safeContextCount'}}
+            'vectors', 'changedPaths', 'stagedBytes', 'reusedBytes', 'state', 'cleanupRequired', 'message', 'safeContextCount'}}
 
     def review_source(self, path, classification):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import exclusive_indexer
@@ -135,17 +135,22 @@ class KnowledgeSyncCoordinator:
                 or (snapshot_id is not None and value['snapshotId'] != snapshot_id)):
             raise ValueError('Review the current proposal before publishing')
         return {k: value[k] for k in ('stagingId', 'snapshotId', 'sources', 'excludedSourceCount',
-            'excludedReasonCounts', 'completeForExportableScope', 'sourceCoverage', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount') if k in value}
+            'excludedReasonCounts', 'completeForExportableScope', 'sourceCoverage', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount',
+            'reuseInstalled', 'stagedBytes', 'reusedBytes') if k in value}
 
     def proposal(self, staging_id):
         result = self.proposal_metadata(staging_id)
-        from pi_platform.adapters.sync.portable_snapshot_reader import verified_snapshot
+        from pi_platform.adapters.sync.portable_format import read_snapshot, snapshot_budget
         from pi_platform.adapters.sync.portable_snapshot_exporter import changed_paths
         knowledge = self.cache / 'portable-staging' / staging_id / 'knowledge'
-        with verified_snapshot(knowledge, self.cache) as (_, report):
-            if report['snapshotId'] != result['snapshotId']:
-                raise ValueError('Review the current proposal before publishing')
-            result['changedPaths'] = changed_paths(knowledge, self.target / 'project-knowledge', report['paths'])
+        current = self.target / 'project-knowledge'
+        reuse_installed = result.pop('reuseInstalled', False) is True
+        max_total, max_files = snapshot_budget()
+        report = read_snapshot(knowledge, None, max_total=max_total, max_files=max_files,
+                               reuse_from=current if reuse_installed else None)
+        if report['snapshotId'] != result['snapshotId']:
+            raise ValueError('Review the current proposal before publishing')
+        result['changedPaths'] = changed_paths(knowledge, current, report['paths'], reuse_installed=reuse_installed)
         return result
 
     def publish(self, staging_id, *, snapshot_id=None):
@@ -157,7 +162,9 @@ class KnowledgeSyncCoordinator:
             change_ids=(proposal['snapshotId'],)), ttl_seconds=_publication_ttl())
         published = MaterialiseService(boundary=boundary).publish_active_index(self.target, cache_root=self.cache,
             staging_id=staging_id, approval_token=token)
-        return {**proposal, 'state': 'published', 'changedPaths': published['changedPaths']}
+        proposal.pop('reuseInstalled', None)
+        return {**proposal, 'state': 'published', 'changedPaths': published['changedPaths'],
+                'removedPaths': published['removedPaths'], 'cleanupPending': published['cleanupPending']}
 
     def restore(self):
         from pi_platform.core.orchestration.repository_indexing import RestoreRequiresReindex

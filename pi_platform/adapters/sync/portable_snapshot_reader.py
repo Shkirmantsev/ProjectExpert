@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .portable_format import (
-    ROOT, PortableSnapshotError, decode, read_snapshot, sha, snapshot_budget, source_path, spool,
+    ROOT, PortableSnapshotError, decode, incremental_spool, read_snapshot, sha, snapshot_budget, source_path, spool,
 )
 
 
@@ -227,12 +227,13 @@ def validate_plan(db, report):
 
 
 @contextmanager
-def verified_snapshot(knowledge_root, cache_root, *, root_raw=None):
+def verified_snapshot(knowledge_root, cache_root, *, root_raw=None, reuse_from=None, reuse_records=False):
     maximum_total, maximum_files = snapshot_budget()
-    with spool(Path(cache_root) / 'portable-work') as db:
+    factory = incremental_spool if reuse_records else spool
+    with factory(Path(cache_root) / 'portable-work') as db:
         try:
             report = read_snapshot(knowledge_root, db, root_raw=root_raw,
-                                   max_total=maximum_total, max_files=maximum_files)
+                                   max_total=maximum_total, max_files=maximum_files, reuse_from=reuse_from)
             validate_plan(db, report)
         except (KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, PortableSnapshotError):

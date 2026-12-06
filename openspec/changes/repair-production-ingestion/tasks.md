@@ -26,4 +26,12 @@
 - [x] Batch portable vector lookups and parallelize warm shard verification.
 - [x] Extend hosted Windows coverage across PowerShell versions and Git Bash.
 - [ ] Verify on the physical Windows GPU, Rancher Desktop and WSL2 workload.
-- [ ] Qualify incremental checkpoint/Git formats, persistent sparse deltas and Podman.
+- [ ] Qualify canonical float32 compaction, persistent sparse deltas and Podman.
+
+## Incremental storage
+
+- [x] Send only missing managed backup blocks and verify reconstruction.
+- [x] Preserve v1 restore and the previous generation on transfer failure.
+- [x] Reuse portable v2 record bodies and stage only changed immutable objects.
+- [x] Retire previously owned objects after the new Git root is durable.
+- [ ] Measure writes and verify recovery on physical Windows/WSL2.

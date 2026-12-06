@@ -180,8 +180,8 @@ Explicit reindexing starts immediately.
 
 For managed workspaces, scheduled runtime backups keep one verified copy by
 default and run at most once per 24 hours when the published generation changes.
-Stable runtime files stream to the host without an in-volume copy. The host still
-receives a full checkpoint. See the [deployment guide](distribution/deployment/README.md#managed-workspace-opt-in)
+Runtime backups reuse verified content blocks on the host. Stable runtime files
+are read directly without an in-volume copy, and only missing blocks are sent. See the [deployment guide](distribution/deployment/README.md#managed-workspace-opt-in)
 for retention, destination, and explicit backup commands.
 
 Press `Ctrl+C` to leave the live log view. Stopping keeps your downloaded model

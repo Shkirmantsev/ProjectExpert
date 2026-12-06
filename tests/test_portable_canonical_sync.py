@@ -320,6 +320,35 @@ class PortableProductionTests(unittest.TestCase):
             pass
         self.publish(proposal)
 
+    def test_published_root_survives_locked_obsolete_shard_and_cleanup_retries(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        current = self.root / 'project-knowledge'
+        (self.root / 'billing.md').write_text('# Billing\nSupport authorization review')
+        self.publish_runtime(self.build())
+        proposal = self.stage(vectors=True)
+        from pi_platform.adapters.sync.portable_snapshot_exporter import _retired_paths
+        knowledge = self.cache() / 'portable-staging' / proposal['stagingId'] / 'knowledge'
+        pending = read_snapshot(knowledge, None, reuse_from=current)
+        candidates = _retired_paths(current, self.cache(), set(pending['paths']))
+        locked = current / next(iter(sorted(candidates)))
+        unlink = Path.unlink
+
+        def obstruct_one(path, *args, **kwargs):
+            if path == locked:
+                raise PermissionError('fixture file locked')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', obstruct_one):
+            first = self.publish(proposal)
+        self.assertTrue(first['cleanupPending'])
+        self.assertTrue(locked.is_file())
+        with verified_snapshot(current, self.cache()) as (_, report):
+            self.assertEqual(report['snapshotId'], proposal['snapshotId'])
+        second = self.publish(proposal)
+        self.assertFalse(second['cleanupPending'])
+        self.assertFalse(locked.exists())
+
     def test_cli_verify_export_publish_and_status(self):
         from pi_platform.cli.main import main
         import contextlib
@@ -379,12 +408,47 @@ class PortableProductionTests(unittest.TestCase):
 
     def test_export_staging_validates_without_spooling_its_own_output_again(self):
         self.publish_runtime(self.build())
-        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.spool', wraps=spool) as stage_spool, \
+        from pi_platform.adapters.sync.portable_format import incremental_spool
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.incremental_spool', wraps=incremental_spool) as stage_spool, \
                 patch('pi_platform.adapters.sync.portable_snapshot_reader.spool',
                       side_effect=AssertionError('staged bytes were re-spooled')):
             proposal = self.stage(vectors=True)
         self.assertEqual(stage_spool.call_count, 1)
         self.assertTrue(proposal['snapshotId'])
+
+    def test_changed_export_stages_only_new_shards_and_reuses_portable_records(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        current = self.root / 'project-knowledge'
+        existing = {path.relative_to(current).as_posix() for path in current.rglob('*.jsonl')}
+        self.assertTrue(existing)
+        (self.root / 'billing.md').write_text('# Billing\nAn updated billing procedure.')
+        self.publish_runtime(self.build())
+        proposal = self.stage(vectors=True)
+        staged = self.cache() / 'portable-staging' / proposal['stagingId'] / 'knowledge'
+        staged_objects = {path.relative_to(staged).as_posix() for path in staged.rglob('*.jsonl')}
+        self.assertTrue(staged_objects)
+        self.assertFalse(staged_objects & existing, 'unchanged payload shards were copied into staging')
+        from pi_platform.adapters.orchestration.knowledge_sync import KnowledgeSyncCoordinator
+        preview = KnowledgeSyncCoordinator(self.root, self.cache()).proposal(proposal['stagingId'])
+        self.assertEqual(preview['stagedBytes'], proposal['stagedBytes'])
+        self.assertGreater(preview['reusedBytes'], 0)
+        published = self.publish(proposal)
+        self.assertTrue(published['published'])
+        self.assertTrue(published['removedPaths'])
+        self.assertFalse(any((current / path).exists() for path in published['removedPaths']))
+        with verified_snapshot(current, self.cache()) as (_, report):
+            self.assertEqual(report['snapshotId'], proposal['snapshotId'])
+
+    def test_unchanged_export_keeps_cached_bodies_and_stages_only_root(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        cache_file = self.cache() / 'portable-work' / 'export-records.sqlite'
+        modified = cache_file.stat().st_mtime_ns
+        proposal = self.stage(vectors=True)
+        self.assertEqual(proposal['changedPaths'], [])
+        self.assertEqual(cache_file.stat().st_mtime_ns, modified, 'unchanged record bodies were rewritten')
+        self.assertLess(proposal['stagedBytes'], proposal['totalBytes'])
 
     def test_export_space_preflight_leaves_no_spool_or_stage(self):
         self.publish_runtime(self.build())

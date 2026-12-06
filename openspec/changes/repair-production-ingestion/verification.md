@@ -126,3 +126,24 @@ corrupt media and physical inference remain outside this regression result.
 - The same scale with five repeats measured in-process sparse update at 0.009
   seconds median and a fresh sparse build at 0.491 seconds median, with matching
   result scores for the edited text. This excludes embedding, SQL, and disk I/O.
+
+## Incremental storage evidence
+
+- The managed checkpoint tests omit known blocks on the wire, verify file hashes
+  after reconstruction, restore the v1 tar format into a fresh directory, and
+  preserve previous backups on failure. A synthetic one-byte replacement after
+  a stable 4 MiB block transmitted under 256 bytes of block payload, including
+  the changed active snapshot. Tar headers and the generation manifest are
+  additional protocol bytes.
+- The portable v2 fixture staged 17,572 bytes on first export. After one
+  source edit it staged 10,280 bytes, reused 7,265 bytes and retired seven
+  previous objects after root publication. An unchanged export leaves the
+  canonical record cache untouched. The retention policy security regression and
+  the interrupted-root replacement regression still pass.
+- A separate 32 MiB synthetic record cache stayed the same size after a one-row
+  replacement and retained its database modification time on an unchanged
+  selection. It took 0.236 seconds to prepare cold, 0.142 seconds unchanged and
+  0.171 seconds after one record change. These figures describe local Linux
+  fixture runs only.
+- WSL2 physical write-allocation and VHDX compaction, Windows execution, and
+  recovery from native host power loss are separate physical verification.
