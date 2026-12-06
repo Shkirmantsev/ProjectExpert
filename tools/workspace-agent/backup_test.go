@@ -188,3 +188,126 @@ func TestBackupPreflightUsesLastVerifiedSize(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIncrementalBackupTransfersDeltaAndRestoresWithoutPriorGeneration(t *testing.T) {
+	root := t.TempDir()
+	stage := func(generation string, files map[string][]byte, known string) (string, incrementalCheckpoint, int) {
+		t.Helper()
+		plan := incrementalCheckpoint{Schema: 2, Checkpoint: Checkpoint{Schema: 1, Product: "0.1.0",
+			Generation: generation, Profile: "profile", Files: map[string]File{}}, Blocks: map[string][]string{}}
+		var payload bytes.Buffer
+		writer := tar.NewWriter(&payload)
+		add := func(name string, data []byte) {
+			t.Helper()
+			if err := writer.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(data))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files["runtime-state/snapshot.json"] = []byte(`{"active":{"active_index_generation":"` + generation + `","embedding_profile_identity":"profile"}}`)
+		sent := 0
+		for name, data := range files {
+			plan.Checkpoint.Files[name] = File{Size: int64(len(data)), SHA: digestBlock(data)}
+			for offset := 0; offset < len(data); offset += checkpointBlockBytes {
+				block := data[offset:min(offset+checkpointBlockBytes, len(data))]
+				id := digestBlock(block)
+				plan.Blocks[name] = append(plan.Blocks[name], id)
+				if !strings.Contains(known, id+"\n") {
+					add("blocks/"+id, block)
+					sent += len(block)
+				}
+			}
+		}
+		raw, _ := json.Marshal(plan)
+		add(incrementalManifestName, raw)
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "generations", generation)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := receiveIncrementalCheckpoint(context.Background(), &payload, root, path); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := loadIncrementalCheckpoint(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := loaded.verify(context.Background(), root); err != nil {
+			t.Fatal(err)
+		}
+		return path, loaded, sent
+	}
+	stable := bytes.Repeat([]byte{7}, checkpointBlockBytes)
+	base, _, _ := stage("gen1", map[string][]byte{"embeddings.sqlite": append(append([]byte{}, stable...), 1)}, "")
+	known, err := knownBackupBlocks(context.Background(), root)
+	if err != nil || !strings.Contains(known, digestBlock(stable)) {
+		t.Fatalf("known blocks: %v", err)
+	}
+	second, plan, sent := stage("gen2", map[string][]byte{"embeddings.sqlite": append(append([]byte{}, stable...), 2)}, known)
+	if sent > 256 {
+		t.Fatalf("write amplification: %d bytes sent for one changed byte", sent)
+	}
+	if err := pruneIncrementalCheckpoints(context.Background(), root, second, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Fatal("old generation was retained")
+	}
+	if _, err := os.Stat(blockPath(root, digestBlock([]byte{1}))); !os.IsNotExist(err) {
+		t.Fatal("unreferenced block was retained")
+	}
+	var snapshot bytes.Buffer
+	writer := tar.NewWriter(&snapshot)
+	if err := plan.writeTar(context.Background(), root, writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restore := t.TempDir()
+	if err := extractBackup(&snapshot, restore); err != nil {
+		t.Fatal(err)
+	}
+	if checkpoint, err := verifyBackup(restore); err != nil || checkpoint.Generation != "gen2" {
+		t.Fatalf("expanded checkpoint could not restore: %v", err)
+	}
+	if err := os.WriteFile(blockPath(root, digestBlock(stable)), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.verify(context.Background(), root); err == nil {
+		t.Fatal("corrupt reused block accepted")
+	}
+}
+
+func TestInterruptedIncrementalTransferRetainsVerifiedBackup(t *testing.T) {
+	root := t.TempDir()
+	path := testCheckpoint(t, map[string][]byte{
+		"runtime-state/snapshot.json": []byte(`{"active":{"active_index_generation":"gen","embedding_profile_identity":"profile"}}`),
+	})
+	stage := t.TempDir()
+	var broken bytes.Buffer
+	writer := tar.NewWriter(&broken)
+	data := []byte("valid object, missing complete manifest")
+	if err := writer.WriteHeader(&tar.Header{Name: "blocks/" + digestBlock(data), Mode: 0600, Size: int64(len(data))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiveIncrementalCheckpoint(context.Background(), &broken, root, stage); err == nil {
+		t.Fatal("transfer without manifest accepted")
+	}
+	if _, err := os.Stat(filepath.Join(stage, incrementalManifestName)); !os.IsNotExist(err) {
+		t.Fatal("incomplete generation was written")
+	}
+	if _, err := verifyBackup(path); err != nil {
+		t.Fatalf("previous checkpoint no longer verifies: %v", err)
+	}
+}

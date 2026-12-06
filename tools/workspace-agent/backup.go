@@ -111,14 +111,8 @@ func verifyBackupContext(ctx context.Context, root string) (Checkpoint, error) {
 	if err != nil {
 		return m, err
 	}
-	var bundle struct {
-		Active struct {
-			Generation string `json:"active_index_generation"`
-			Profile    string `json:"embedding_profile_identity"`
-		} `json:"active"`
-	}
-	if err = json.Unmarshal(bundleBytes, &bundle); err != nil || bundle.Active.Generation != m.Generation || bundle.Active.Profile != m.Profile {
-		return m, errors.New("checkpoint generation/profile mismatch")
+	if err := verifyBackupBundle(bundleBytes, m); err != nil {
+		return m, err
 	}
 	e = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -143,6 +137,18 @@ func verifyBackupContext(ctx context.Context, root string) (Checkpoint, error) {
 		return nil
 	})
 	return m, e
+}
+func verifyBackupBundle(bundleBytes []byte, m Checkpoint) error {
+	var bundle struct {
+		Active struct {
+			Generation string `json:"active_index_generation"`
+			Profile    string `json:"embedding_profile_identity"`
+		} `json:"active"`
+	}
+	if err := json.Unmarshal(bundleBytes, &bundle); err != nil || bundle.Active.Generation != m.Generation || bundle.Active.Profile != m.Profile {
+		return errors.New("checkpoint generation/profile mismatch")
+	}
+	return nil
 }
 func extractBackup(stream io.Reader, root string) error {
 	tr := tar.NewReader(stream)
@@ -321,9 +327,11 @@ func checkBackupSpace(root, kit string, available func(string) (uint64, error)) 
 	var previous struct {
 		Bytes int64 `json:"size_bytes"`
 	}
-	if data, err := os.ReadFile(filepath.Join(kit, "workspace-backup-status.json")); err == nil {
-		if json.Unmarshal(data, &previous) != nil || previous.Bytes < 0 || previous.Bytes > 20*1024*1024*1024 {
-			previous.Bytes = 0
+	if kit != "" {
+		if data, err := os.ReadFile(filepath.Join(kit, "workspace-backup-status.json")); err == nil {
+			if json.Unmarshal(data, &previous) != nil || previous.Bytes < 0 || previous.Bytes > 20*1024*1024*1024 {
+				previous.Bytes = 0
+			}
 		}
 	}
 	free, err := available(root)
@@ -356,19 +364,38 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if e != nil {
 		return e
 	}
-	if e := checkBackupSpace(root, kit, freeBytes); e != nil {
+	root = filepath.Join(root, "incremental-"+identityHash(c.Workspace)[:16])
+	generations := filepath.Join(root, "generations")
+	if e := ensureBackupDirectory(root); e != nil {
+		return e
+	}
+	if e := ensureBackupDirectory(generations); e != nil {
+		return e
+	}
+	lock, e := supervisorLock(filepath.Join(root, "checkpoint.lock"))
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e := checkBackupSpace(root, "", freeBytes); e != nil {
 		return e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	temporary, e := os.MkdirTemp(root, ".incomplete-")
+	known, e := knownBackupBlocks(ctx, root)
+	if e != nil {
+		return e
+	}
+	temporary, e := os.MkdirTemp(generations, ".incomplete-")
 	if e != nil {
 		return e
 	}
 	defer os.RemoveAll(temporary)
-	args := append(runtimeArgs(c, true), "-m", "pi_platform.adapters.runtime.runtime_checkpoint_export", "create", "--target", "/repo")
+	args := append(runtimeArgs(c, true), "-m", "pi_platform.adapters.runtime.runtime_checkpoint_export",
+		"create", "--target", "/repo", "--incremental")
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stderr = os.Stderr
+	cmd.Stdin = strings.NewReader(known)
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
 		return e
@@ -376,7 +403,7 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if e = cmd.Start(); e != nil {
 		return e
 	}
-	e = extractBackup(pipe, temporary)
+	e = receiveIncrementalCheckpoint(ctx, pipe, root, temporary)
 	if e != nil {
 		cmd.Process.Kill()
 	}
@@ -387,19 +414,23 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if wait != nil {
 		return wait
 	}
-	m, e := verifyBackupContext(ctx, temporary)
+	plan, e := loadIncrementalCheckpoint(temporary)
 	if e != nil {
 		return e
 	}
+	if e := plan.verify(ctx, root); e != nil {
+		return e
+	}
+	m := plan.Checkpoint
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + identityHash(m.Generation)[:16]
-	final := filepath.Join(root, name)
+	final := filepath.Join(generations, name)
 	if e = os.Rename(temporary, final); e != nil {
 		return e
 	}
-	if e = syncDirectory(root); e != nil {
+	if e = syncDirectory(generations); e != nil {
 		return e
 	}
 	if e = save(filepath.Join(kit, "workspace-backup-status.json"), map[string]any{"last_backup": time.Now().UTC(), "generation": m.Generation, "path": final, "size_bytes": checkpointBytes(m)}); e != nil {
@@ -412,41 +443,9 @@ func backupLocked(ctx context.Context, c Config, kit string) error {
 	if e = exec.CommandContext(ackCtx, "docker", ack...).Run(); e != nil {
 		return e
 	}
-	// Verify each existing candidate once. Always keep the just-verified backup.
-	entries, _ := os.ReadDir(root)
-	type retainedBackup struct {
-		path  string
-		bytes int64
-	}
-
-	valid := []retainedBackup{{path: final, bytes: checkpointBytes(m)}}
-	total := valid[0].bytes
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		path := filepath.Join(root, entry.Name())
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && path != final {
-			if checkpoint, err := verifyBackupContext(ctx, path); err == nil {
-				bytes := checkpointBytes(checkpoint)
-				valid = append(valid, retainedBackup{path: path, bytes: bytes})
-				total += bytes
-			}
-		}
-	}
-	sort.Slice(valid[1:], func(i, j int) bool { return valid[i+1].path < valid[j+1].path })
-	for len(valid) > 1 && (len(valid) > retention || total > 40*1024*1024*1024) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if e = os.RemoveAll(valid[1].path); e != nil {
-			return e
-		}
-		total -= valid[1].bytes
-		valid = append(valid[:1], valid[2:]...)
-	}
-	return nil
+	return pruneIncrementalCheckpoints(ctx, root, final, retention)
 }
+
 func restore(c Config, kit, source string) error {
 	if source == "" {
 		return errors.New("restore requires --backup PATH and stopped application")
@@ -458,7 +457,36 @@ func restore(c Config, kit, source string) error {
 	if e != nil {
 		return e
 	}
-	if _, e = verifyBackup(source); e != nil {
+	var incremental *incrementalCheckpoint
+	var objectsRoot string
+	if _, err := os.Lstat(filepath.Join(source, incrementalManifestName)); err == nil {
+		parent := filepath.Dir(source)
+		if filepath.Base(parent) != "generations" {
+			return errors.New("incremental checkpoint must stay with its object store and generations directory")
+		}
+		objectsRoot = filepath.Dir(parent)
+		for _, path := range []string{objectsRoot, parent, source} {
+			info, err := os.Lstat(path)
+			if err != nil || !info.IsDir() || reparse(info) {
+				return errors.New("unsafe incremental checkpoint location")
+			}
+		}
+		lock, err := supervisorLock(filepath.Join(objectsRoot, "checkpoint.lock"))
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		plan, err := loadIncrementalCheckpoint(source)
+		if err != nil {
+			return err
+		}
+		if err := plan.verify(context.Background(), objectsRoot); err != nil {
+			return err
+		}
+		incremental = &plan
+	} else if !os.IsNotExist(err) {
+		return err
+	} else if _, e = verifyBackup(source); e != nil {
 		return e
 	}
 	running, e := command("--context", c.Context, "ps", "-q", "--filter", "volume="+c.Workspace)
@@ -488,29 +516,33 @@ func restore(c Config, kit, source string) error {
 		return e
 	}
 	tw := tar.NewWriter(pipe)
-	e = filepath.WalkDir(source, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+	if incremental != nil {
+		e = incremental.writeTar(context.Background(), objectsRoot, tw)
+	} else {
+		e = filepath.WalkDir(source, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(source, path)
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if err = tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0600, Size: info.Size()}); err != nil {
+				return err
+			}
+			f, err := openSource(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(tw, f)
 			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(source, path)
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if err = tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0600, Size: info.Size()}); err != nil {
-			return err
-		}
-		f, err := openSource(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(tw, f)
-		return err
-	})
+		})
+	}
 	closeErr := tw.Close()
 	pipe.Close()
 	wait := cmd.Wait()

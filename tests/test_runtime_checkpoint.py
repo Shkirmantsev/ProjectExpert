@@ -88,6 +88,29 @@ class RuntimeCheckpointTests(unittest.TestCase):
         with closing(sqlite3.connect(self.destination / 'runtime.db')) as db:
             self.assertEqual(db.execute('SELECT text FROM evidence').fetchall(), [('searchable evidence',)])
 
+    def test_incremental_archive_sends_only_missing_blocks(self):
+        from pi_platform.adapters.runtime.runtime_checkpoint_export import create
+        from hashlib import sha256
+
+        target = self.root / 'repo'
+        target.mkdir()
+        cache = target / '.project-intelligence-cache'
+        self.cache.rename(cache)
+        payload = cache / 'objects' / 'large'
+        unchanged = b'a' * (4 * 1024**2)
+        payload.write_bytes(unchanged + b'new')
+        old_hash = sha256(unchanged).hexdigest()
+        stream = io.BytesIO()
+        create(target, stream, known_blocks={old_hash})
+        stream.seek(0)
+        with tarfile.open(fileobj=stream) as archive:
+            members = set(archive.getnames())
+            plan = json.load(archive.extractfile('checkpoint-v2.json'))
+        self.assertNotIn('blocks/' + old_hash, members)
+        self.assertIn('blocks/' + sha256(b'new').hexdigest(), members)
+        self.assertEqual(plan['blocks']['objects/large'], [old_hash, sha256(b'new').hexdigest()])
+        self.assertEqual(plan['checkpoint']['generation'], 'generation')
+
     def test_managed_archive_preserves_wal_frames_pinned_by_reader(self):
         from pi_platform.adapters.runtime.runtime_checkpoint_export import create
 

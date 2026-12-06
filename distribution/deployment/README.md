@@ -602,12 +602,21 @@ minimum, `PI_RUNTIME_BACKUP_RETENTION` to keep 1–32 verified copies (default 1
 subject to the existing disk budget), or `PI_RUNTIME_BACKUP_DIR` to put backups
 on a different host disk. `PI_RUNTIME_BACKUP=off` disables backup creation.
 Choose the destination before releasing a kit to a disk-constrained machine.
-Each backup is a full v1 checkpoint on the host. The helper checks host space
-before starting. Stable files and checkpointed SQLite databases stream directly
-out of the runtime volume. If a reader pins SQLite WAL pages, the service stages
-a standalone copy of that database only, removes it after streaming, and
-preserves the previous verified checkpoint if verification fails. Stopping the
-supervisor cancels an in-flight backup before publication.
+The first incremental checkpoint sends all verified blocks. Later checkpoints
+send missing blocks of up to 4 MiB and a new generation manifest. The helper
+checks host free space before backup and before writing new blocks. Checkpoints
+are stored under `incremental-*/generations/` next to that store's `objects/`
+directory. Keep both when moving backups. The recorded generation path is
+accepted by restore, as are existing v1 directory checkpoints. Keep a v1 backup
+if an older workspace agent may need to restore it.
+
+Stable runtime files stream directly out of the volume. If a reader pins SQLite
+WAL pages, the service stages a standalone copy of that database only and
+removes it after streaming. The host verifies the reconstructed data before
+publishing a manifest. Retention applies to the incremental store and removes
+only blocks unreferenced by retained generations. Existing v1 backups stay
+available. Lower write volume slows VHDX growth. It cannot reclaim previously
+allocated VHDX blocks.
 
 The default supervisor is session-only. For explicit per-user login startup, run `bash workspace-autostart.sh install` on Linux (systemd user session) or `./workspace-autostart.ps1 -Action Install` on Windows (Task Scheduler). These commands register a task only when invoked; launchers never register one. Remove using `uninstall` / `-Action Uninstall`. Linux login startup does not imply system-wide lingering. Windows native login execution requires platform acceptance testing.
 
