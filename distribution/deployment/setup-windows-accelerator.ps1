@@ -9,7 +9,8 @@ param(
     [ValidateSet('gemma','gemma-torch')][string]$Model = 'gemma',
     [ValidateRange(1,65535)][int]$Port = 8769,
     [switch]$RepairAssets,
-    [switch]$AssetsOnly
+    [switch]$AssetsOnly,
+    [string]$PlanPath
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'native-process.ps1')
@@ -18,6 +19,7 @@ $lock = Get-Content (Join-Path $PSScriptRoot 'accelerator-lock.json') -Raw | Con
 $modelSpec = $lock.models.$Model
 if (-not $modelSpec) { throw "The deployment lock has no model record for '$Model'" }
 $cache = Join-Path $PSScriptRoot 'accelerator'
+if (-not $PlanPath) { $PlanPath = Join-Path $cache 'plan.json' }
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 # Keep the complete inventory and notices together; verify before executing any EXE.
@@ -109,6 +111,10 @@ try {
         }
         $offlineRoot = $publishedRoot
         $staging = $null
+        if ($backup) {
+            try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning 'The prior verified asset copy is still in use or could not be removed.' }
+        }
     }
 } finally {
     if ($staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
@@ -244,7 +250,7 @@ if ($plan.backend -eq 'cpu') {
     } else {
         Write-Output 'Rejected inference candidates: none'
     }
-    $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $cache 'plan.json') -Encoding UTF8
+    Write-NativeRuntimeJson $PlanPath $plan
     exit 0
 }
 
@@ -314,16 +320,15 @@ if ($models) {
     $identityPath = Join-Path $cache 'runtime-identity.json'
     if (-not (Test-Path -LiteralPath $identityPath)) { throw 'native_server_conflict: stop the prior accelerator explicitly before reusing an unowned endpoint' }
     $identity = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
-    $owned = Get-Process -Id $identity.pid -ErrorAction SilentlyContinue
+    $owned = Get-OwnedNativeRuntime $cache
     if (-not $owned -or $owned.Path -ne $server.FullName -or $identity.backend -ne $backend -or $identity.device -ne $device -or
-        $identity.startedUtc -ne $owned.StartTime.ToUniversalTime().ToString('o') -or
         ($identity.port -and $identity.port -ne $Port)) {
         throw 'native_server_conflict: stop the previous accelerator before switching runtime or device'
     }
     if ($models.data.id -notcontains $modelSpec.model_alias) { throw 'Stop the previous accelerator with stop.ps1 before switching models.' }
     Test-NativeServingPath
     Write-Output "Selected inference backend: $backend (device $device; an instance is already running)"
-    $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $cache 'plan.json') -Encoding UTF8
+    Write-NativeRuntimeJson $PlanPath $plan
     exit 0
 }
 if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
@@ -331,14 +336,10 @@ if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
         throw 'native_server_conflict: the requested port is already in use; select another port or stop the existing server'
     }
 }
-$identityPath = Join-Path $cache 'runtime-identity.json'
-if (Test-Path -LiteralPath $identityPath) {
-    $identity = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
-    $prior = Get-Process -Id $identity.pid -ErrorAction SilentlyContinue
-    if ($prior -and $prior.StartTime.ToUniversalTime().ToString('o') -eq $identity.startedUtc) {
-        throw 'native_server_conflict: stop the kit-owned native runtime before changing its port'
-    }
+if (Get-OwnedNativeRuntime $cache) {
+    throw 'native_server_conflict: stop the kit-owned native runtime before changing its port'
 }
+Stop-OwnedNativeRuntime $cache
 
 # The launch arguments come from the shared Python policy, with the native
 # Windows paths substituted for the container paths.
@@ -361,8 +362,11 @@ try {
 } finally { $env:PATH = $previousNativePath }
 $nativeReady = $false
 try {
+    Write-NativeRuntimeJson (Join-Path $cache 'runtime-identity.json') @{
+        pid=$process.Id; executable=$server.FullName; backend=$backend; device=$device
+        port=$Port; startedFileTime=[string]$process.StartTime.ToFileTimeUtc()
+    }
     [IO.File]::WriteAllText((Join-Path $cache 'runtime.pid'), [string]$process.Id)
-    @{pid=$process.Id;executable=$server.FullName;backend=$backend;device=$device;port=$Port;startedUtc=$process.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cache 'runtime-identity.json') -Encoding UTF8
 
     [IO.File]::WriteAllText((Join-Path $cache 'backend.txt'), $backend)
     [IO.File]::WriteAllText((Join-Path $cache 'device.txt'), $device)
@@ -383,7 +387,7 @@ try {
     if ($process.HasExited -or -not $ready) { Stop-OwnedNativeRuntime $cache; throw 'native_server_not_ready: model did not load within the bounded timeout' }
     try { Test-NativeServingPath } catch { Stop-OwnedNativeRuntime $cache; throw }
     Write-Output "Selected inference backend: $backend (device $device, fit target $($plan.fit_target_mib) MiB)"
-    $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $cache 'plan.json') -Encoding UTF8
+    Write-NativeRuntimeJson $PlanPath $plan
 
     $nativeReady = $true
 } finally {

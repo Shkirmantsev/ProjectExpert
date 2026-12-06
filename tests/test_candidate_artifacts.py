@@ -75,6 +75,21 @@ class CandidateArtifactTests(unittest.TestCase):
                 build_exact(self.root / 'new.sqlite', [('new', 'new billing')], 'new')
         self.assertEqual(old.read_bytes(), before)
 
+    def test_fts_reuses_published_rows_and_replaces_the_changed_selection(self):
+        old = self.root / 'old.sqlite'
+        new = self.root / 'new.sqlite'
+        build_exact(old, [('kept', 'stable billing'), ('changed', 'obsolete text'), ('gone', 'gone text')], 'old')
+        old_bytes = old.read_bytes()
+        progress = []
+        result = build_exact(new, [('kept', 'stable billing'), ('changed', 'edited text'), ('new', 'new text')],
+                             'new', previous_path=old, progress=lambda count, total: progress.append(count))
+        self.assertEqual(progress, [1, 3])
+        self.assertEqual(result.stats()['documents'], 3)
+        self.assertEqual([hit.documentId for hit in result.query('edited', top_k=10)], ['changed'])
+        self.assertFalse(result.query('obsolete OR gone', top_k=10))
+        self.assertEqual(old.read_bytes(), old_bytes)
+        self.assertFalse(list(self.root.glob('*.ready.tmp')))
+
     def test_graph_reuses_shards_and_repairs_interruption(self):
         graph = LocalShardedGraph(self.root / 'graph')
         entities = [Entity('a', 'Component', 'Billing'), Entity('b', 'Component', 'Ledger')]

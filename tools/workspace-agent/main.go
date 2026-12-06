@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -191,6 +192,9 @@ func scanControlled(root string, stopped func() bool, omit ...string) (Manifest,
 	}
 	m.VCS, err = hostVCS(root)
 	if err != nil {
+		return m, err
+	}
+	if err = setIndexGitPolicy(root, &m); err != nil {
 		return m, err
 	}
 	b, _ := json.Marshal(struct {
@@ -399,11 +403,21 @@ func syncRepoLocked(c Config, kit string) error {
 	if stopRequested(kit) {
 		return errStopRequested
 	}
-	// After starting the importer, let its atomic commit finish; stop reports
-	// pending at its deadline rather than terminating the publisher.
-	phase("transfer-and-commit", len(m.Files))
+	// Cancellation owns only the transfer. Commit is fenced separately once
+	// the archive has been sent and the receiver can start publication.
+	phase("transfer", len(m.Files))
 	args := []string{"--context", c.Context, "run", "--rm", "-i", "--network", "none", "--mount", "type=volume,src=" + c.Workspace + ",dst=/repo", "--entrypoint", "python", c.Image, "-m", "pi_platform.adapters.sync.workspace_importer", "--owner-uid", fmt.Sprint(c.UID), "--owner-gid", fmt.Sprint(c.GID)}
-	cmd := exec.Command("docker", args...)
+	transferCtx, cancelTransfer := context.WithCancel(context.Background())
+	defer cancelTransfer()
+	transferDone := make(chan struct{})
+	watcherDone := make(chan struct{})
+	transferring := true
+	defer func() {
+		if transferring {
+			close(transferDone)
+		}
+	}()
+	cmd := exec.CommandContext(transferCtx, "docker", args...)
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		return e
@@ -413,6 +427,22 @@ func syncRepoLocked(c Config, kit string) error {
 	if e = cmd.Start(); e != nil {
 		return e
 	}
+	go func() {
+		defer close(watcherDone)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-transferDone:
+				return
+			case <-ticker.C:
+				if stopRequested(kit) {
+					cancelTransfer()
+					return
+				}
+			}
+		}
+	}()
 	tw := tar.NewWriter(stdin)
 	data, _ := json.Marshal(m)
 	e = tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0600, Size: int64(len(data))})
@@ -446,9 +476,18 @@ func syncRepoLocked(c Config, kit string) error {
 		}
 		f.Close()
 	}
+	// Keep cancellation responsive during the pipe writes above. Join the
+	// watcher before entering commit so it cannot interrupt a valid publish.
+	close(transferDone)
+	transferring = false
+	<-watcherDone
 	closeErr := tw.Close()
 	stdin.Close()
+	phase("commit", len(m.Files))
 	waitErr := cmd.Wait()
+	if transferCtx.Err() != nil {
+		return errStopRequested
+	}
 	if e != nil {
 		return e
 	}
@@ -566,8 +605,24 @@ func run() error {
 		defer f.Close()
 		os.Remove(filepath.Join(k, "workspace-stop"))
 		backoff := time.Second
-		lastBackup := time.Time{}
-		lastGeneration := ""
+		backupCtx, cancelBackups := context.WithCancel(context.Background())
+		defer cancelBackups()
+		go func() {
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-backupCtx.Done():
+					return
+				case <-ticker.C:
+					if stopRequested(k) {
+						cancelBackups()
+						return
+					}
+				}
+			}
+		}()
+		var schedule backupSchedule
 		events := watch(c.Repo, k)
 		for {
 			if _, e := os.Stat(filepath.Join(k, "workspace-stop")); e == nil {
@@ -590,22 +645,12 @@ func run() error {
 				if stopRequested(k) {
 					return nil
 				}
-				if os.Getenv("PI_RUNTIME_BACKUP") != "off" {
-					generation, err := activeGeneration(c)
-					interval := 30 * time.Minute
-					if raw := os.Getenv("PI_RUNTIME_BACKUP_INTERVAL_MINUTES"); raw != "" {
-						if minutes, err := time.ParseDuration(raw + "m"); err == nil && minutes >= time.Minute {
-							interval = minutes
-						}
-					}
-					if err == nil && generation != "" && (generation != lastGeneration || time.Since(lastBackup) >= interval) && time.Since(lastBackup) >= time.Minute {
-						if err = backup(c, k); err != nil {
-							fmt.Fprintln(os.Stderr, "Runtime backup pending:", err)
-						} else {
-							lastGeneration = generation
-							lastBackup = time.Now()
-						}
-					}
+				if err := schedule.run(backupCtx, k, time.Now(), func(ctx context.Context) (string, error) {
+					return activeGeneration(ctx, c)
+				}, func(ctx context.Context) error {
+					return backupContext(ctx, c, k)
+				}); err != nil && backupCtx.Err() == nil {
+					fmt.Fprintln(os.Stderr, "Runtime backup pending:", err)
 				}
 				select {
 				case <-events:

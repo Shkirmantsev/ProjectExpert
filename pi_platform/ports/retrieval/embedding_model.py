@@ -30,6 +30,8 @@ from typing import Mapping, Sequence
 __all__ = [
     "EmbeddingModelPort",
     "EmbeddingModelError",
+    "EmbeddingInputError",
+    "EmbeddingEndpointError",
     "EmbeddingRole",
     "EmbeddingTask",
     "EmbeddingRequest",
@@ -39,6 +41,14 @@ __all__ = [
 
 class EmbeddingModelError(RuntimeError):
     """Raised when an embedding model cannot satisfy a request."""
+
+
+class EmbeddingInputError(EmbeddingModelError):
+    """The endpoint or adapter definitively rejected a specific input."""
+
+
+class EmbeddingEndpointError(EmbeddingModelError):
+    """The endpoint is unavailable or its response violates the protocol."""
 
 
 class MissingEmbeddingRoleError(EmbeddingModelError):

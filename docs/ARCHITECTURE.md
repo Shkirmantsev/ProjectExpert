@@ -88,6 +88,20 @@ explanation with its revision check, while materialisation writes reviewed
 runtime changes back into the repository and needs an operator approval step.
 Nothing writes into the canonical tree silently.
 
+### Published search and candidate indexing
+
+A refresh builds a separate candidate while semantic search can hold a
+reference to the last published runtime. Browser search and the MCP search
+tools return the serving generation and stale flag. That fallback requires
+the same checkout and retrieval policy. Publication switches to the
+validated candidate, and freshness-sensitive operations use the current
+readiness gate.
+
+A portable Git snapshot is separate from the runtime SQLite and ANN files.
+Ordinary refresh can verify snapshot shard checksums using a private import
+receipt. It rebuilds the full verification spool when an import or explicit
+restore needs compatible data.
+
 ## Canonical and disposable data
 
 Plainly: **canonical data is the copy you would keep if everything else were

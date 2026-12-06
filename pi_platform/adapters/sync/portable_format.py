@@ -1,12 +1,13 @@
 """Bounded, deterministic text snapshots; no live database is a portable artifact."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
-import tempfile
 
 ROOT = 'manifests/portable-v2.json'
 SCHEMA = 'portable/v2'
@@ -22,6 +23,18 @@ ATTRIBUTES = {
 
 class PortableSnapshotError(ValueError):
     """Declared portable state is corrupt, incomplete, unsafe or incompatible."""
+
+
+def snapshot_budget():
+    """Resolve the same bounded limits for production read, write and audit."""
+    try:
+        mib = int(os.environ.get('PI_PORTABLE_MAX_TOTAL_MIB', '2048'))
+        files = int(os.environ.get('PI_PORTABLE_MAX_FILES', str(MAX_FILES)))
+    except ValueError as exc:
+        raise PortableSnapshotError('Invalid portable storage budget') from exc
+    if not 1 <= mib <= 8192 or not 1 <= files <= MAX_FILES:
+        raise PortableSnapshotError('Portable storage budget outside supported bounds')
+    return mib * 1024 * 1024, files
 
 
 def encode(value):
@@ -94,15 +107,57 @@ def decode(raw):
 
 @contextmanager
 def spool(directory):
-    Path(directory).mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='portable-', dir=directory) as name:
-        db = sqlite3.connect(Path(name) / 'records.sqlite')
+    from ..fs.owned_job_directory import owned_job_directory
+    with owned_job_directory(directory, 'portable-') as name:
+        db = sqlite3.connect(name / 'records.sqlite')
         try:
             db.execute('PRAGMA temp_store=FILE')
             db.execute('CREATE TABLE records(kind TEXT,id TEXT,bucket TEXT,body BLOB,PRIMARY KEY(kind,id))')
+            db.execute('CREATE INDEX records_order ON records(kind,bucket,id)')
             yield db
         finally:
             db.close()
+
+
+@contextmanager
+def incremental_spool(directory):
+    """Reuse unchanged canonical bodies while keeping each selection private."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = confined(directory, 'export-records.sqlite')
+    db = sqlite3.connect(path)
+    try:
+        # Membership and validation tables are disposable; record bodies stay
+        # on disk, with unchanged rows skipped by the UPSERT predicate.
+        db.executescript("""
+            PRAGMA temp_store=FILE;
+            CREATE TABLE IF NOT EXISTS export_records(
+                kind TEXT,id TEXT,bucket TEXT,body BLOB NOT NULL,PRIMARY KEY(kind,id));
+            CREATE TEMP TABLE selection(kind TEXT,id TEXT,bucket TEXT,PRIMARY KEY(kind,id)) WITHOUT ROWID;
+            CREATE INDEX temp.selection_order ON selection(kind,bucket,id);
+            CREATE TEMP VIEW records AS
+                SELECT s.kind,s.id,s.bucket,r.body FROM selection s JOIN export_records r USING(kind,id);
+            CREATE TEMP TRIGGER select_record INSTEAD OF INSERT ON records BEGIN
+                INSERT INTO selection VALUES(new.kind,new.id,new.bucket);
+                INSERT INTO export_records VALUES(new.kind,new.id,new.bucket,new.body)
+                ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body,bucket=excluded.bucket
+                WHERE export_records.body IS NOT excluded.body;
+            END;
+        """)
+        db.execute('BEGIN IMMEDIATE')
+        yield db
+        db.execute("""DELETE FROM export_records AS r WHERE NOT EXISTS(
+            SELECT 1 FROM selection AS s WHERE s.kind=r.kind AND s.id=r.id)""")
+        db.commit()
+    finally:
+        db.close()
+
+
+def snapshot_file(root, relative, reuse_from=None):
+    staged = confined(root, relative)
+    if relative != ROOT and reuse_from is not None and not staged.exists():
+        return confined(reuse_from, relative)
+    return staged
 
 
 def add_record(db, kind, identity, body):
@@ -115,7 +170,7 @@ def add_record(db, kind, identity, body):
         raise PortableSnapshotError('Duplicate portable record identity') from exc
 
 
-def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, scope=None):
+def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, scope=None, source_coverage=None, reuse_from=None):
     """Disk-backed ordering; immutable hashed shards/pages; root installed last.
 
     Prefix buckets are segmented deterministically at record boundaries. Replacing
@@ -138,16 +193,21 @@ def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MA
             total += len(raw)
             if total > max_total or files + 1 > max_files:
                 raise PortableSnapshotError('Portable snapshot storage budget exceeded')
+        installed = confined(reuse_from, relative) if reuse_from is not None else None
         if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            from pi_platform.core.canonical.durable_write import atomic_write_bytes
-            atomic_write_bytes(path, raw)
+            try:
+                identical = installed is not None and installed.is_file() and read_bounded(installed, cap) == raw
+            except PortableSnapshotError:
+                identical = False  # A staged replacement can repair an oversized immutable file.
+            if not identical:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                from pi_platform.core.canonical.durable_write import atomic_write_bytes
+                atomic_write_bytes(path, raw)
         elif read_bounded(path, cap) != raw:
             raise PortableSnapshotError('Immutable portable file conflict')
         return {'path': relative, 'sha256': digest, 'bytes': len(raw), 'type': kind}
 
     # Manifest descriptors are also spooled; do not retain millions in RAM.
-    db.execute('CREATE INDEX IF NOT EXISTS records_order ON records(kind,bucket,id)')
     db.execute('CREATE TEMP TABLE descriptors(level INTEGER,seq INTEGER,body BLOB,PRIMARY KEY(level,seq))')
     count = seq = 0
     for kind, bucket in db.execute('SELECT DISTINCT kind,bucket FROM records ORDER BY kind,bucket'):
@@ -196,14 +256,18 @@ def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MA
         path = confined(root, relative)
         if path.exists() and read_bounded(path, cap) != raw:
             raise PortableSnapshotError('Existing portable Git attributes conflict')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        from pi_platform.core.canonical.durable_write import atomic_write_bytes
-        atomic_write_bytes(path, raw)
+        installed = confined(reuse_from, relative) if reuse_from is not None else None
+        if installed is None or not installed.is_file() or read_bounded(installed, cap) != raw:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            from pi_platform.core.canonical.durable_write import atomic_write_bytes
+            atomic_write_bytes(path, raw)
         total += len(raw)
         files += 1
     body = {'schema': SCHEMA, 'fileCap': cap, 'records': count, 'children': refs}
     if scope is not None:
         body['scope'] = scope
+    if source_coverage is not None:
+        body['sourceCoverage'] = source_coverage
     body['snapshotId'] = sha(encode(body))
     raw = encode(body)
     if len(raw) > cap or total + len(raw) > max_total or files + 1 > max_files:
@@ -216,7 +280,11 @@ def write_snapshot(db, root, *, cap=MAX_BYTES, max_total=MAX_TOTAL, max_files=MA
     return body
 
 
-def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES, root_raw=None):
+def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_files=MAX_FILES,
+                  root_raw=None, reuse_from=None, verify_shards=True):
+    """Read into a spool, or verify bytes only for a prior validated admission receipt."""
+    if db is not None and not verify_shards:
+        raise ValueError('Portable import requires shard verification')
     root = Path(root)
     body = decode(root_raw if root_raw is not None else read_bounded(confined(root, ROOT), cap))
     if not isinstance(body, dict):
@@ -234,13 +302,14 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
     seen = set()
     for relative, expected in ATTRIBUTES.items():
         try:
-            if read_bounded(confined(root, relative), cap) != expected:
+            if read_bounded(snapshot_file(root, relative, reuse_from), cap) != expected:
                 raise PortableSnapshotError('Portable Git attributes mismatch')
         except OSError as exc:
             raise PortableSnapshotError('Missing portable Git attributes') from exc
         seen.add(relative)
         total += len(expected)
         files += 1
+    pending_shards = []
     def visit(desc, depth):
         nonlocal total, files, records
         if depth > 32 or not isinstance(desc, dict):
@@ -256,7 +325,18 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
         if files > max_files:
             raise PortableSnapshotError('Portable file budget exceeded')
         try:
-            raw = read_bounded(confined(root, relative), cap)
+            path = snapshot_file(root, relative, reuse_from)
+            if db is None and kind == 'shard':
+                size, count = desc.get('bytes'), desc.get('records')
+                if (type(size) is not int or not 1 <= size <= cap or total + size > max_total
+                        or type(count) is not int or count < 0):
+                    raise PortableSnapshotError('Invalid portable shard size, budget or count')
+                if verify_shards:
+                    pending_shards.append((path, relative, size, desc['sha256']))
+                total += size
+                records += count
+                return
+            raw = read_bounded(path, cap)
         except OSError as exc:
             raise PortableSnapshotError(f'Missing portable file: {relative}') from exc
         total += len(raw)
@@ -290,4 +370,30 @@ def read_snapshot(root, db, *, cap=READ_MAX_BYTES, max_total=MAX_TOTAL, max_file
             raise PortableSnapshotError('Portable root record count mismatch')
     except (KeyError, TypeError) as exc:
         raise PortableSnapshotError('Malformed portable snapshot structure') from exc
+    if pending_shards:
+        def verify_shard(shard):
+            path, relative, expected_size, expected_hash = shard
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with path.open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        size += len(block)
+                        if size > expected_size:
+                            break
+                        digest.update(block)
+            except OSError as exc:
+                raise PortableSnapshotError(f'Missing portable file: {relative}') from exc
+            if size != expected_size or digest.hexdigest() != expected_hash:
+                raise PortableSnapshotError(f'Portable checksum/size/budget mismatch: {relative}')
+
+        workers = min(4, os.cpu_count() or 1, len(pending_shards))
+        if workers == 1:
+            for shard in pending_shards:
+                verify_shard(shard)
+        else:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='portable-shard') as pool:
+                for start in range(0, len(pending_shards), workers * 2):
+                    for _ in pool.map(verify_shard, pending_shards[start:start + workers * 2]):
+                        pass
     return {**body, 'totalBytes': total, 'fileCount': files, 'paths': sorted({ROOT, *seen})}

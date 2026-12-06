@@ -29,3 +29,10 @@ OCI resolver. No public CUDA build/publisher is enabled before an actual reviewe
 binary inventory exists. P1 automatic transient retries/seed re-observation are
 deferred; categories are recorded without retrying integrity or approval failures.
 See verification.md for software proof and separate Windows/hardware gates.
+
+Native ownership reads the legacy timestamp or the new Windows file-time and
+matches it with PID and executable identity. Candidate plans are written
+separately. The launcher probes without tearing down production, applies the
+new plan after Compose succeeds, and attempts previous-plan recovery if
+replacement startup fails. CUDA assets use the short per-user cache and
+each directory still requires verification against the full hash.

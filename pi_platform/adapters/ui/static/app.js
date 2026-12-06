@@ -51,7 +51,8 @@ function formatAutomaticExport(report) {
     var count = report.changed_file_count || 0;
     return 'Git export ' + (count ? 'wrote ' + count + ' files.' : 'is already up to date.') +
       ' Snapshot: project-knowledge/manifests/portable-v2.json (' +
-      (report.vectors ? 'embeddings included' : 'text and indexes only') + '). Commit and push any changes separately.';
+      (report.vectors ? 'embeddings included' : 'text and indexes only') + '). Commit and push any changes separately.' +
+      (report.sourceCoverage ? ' Skipped sources: ' + report.sourceCoverage.skipped + '.' : '');
   }
   var messages = {
     'approval-expired': 'Automatic Git export approval expired. Save Sharing preferences again to renew it, or use Preview Git export.',
@@ -82,6 +83,9 @@ function formatResult(targetId, result) {
       return (report.state === 'published' ? 'Safe Git files published. Commit and push when you are ready.' : 'Safe export ready for your review.') +
         '\n' + report.sources + ' complete sources · ' + (report.safeContextCount || 0) + ' safe text fragments · ' + (report.excludedSourceCount || 0) + ' sources kept fully or partly local · ' +
         (report.fileCount || 0) + ' text files · ' + ((report.totalBytes || 0) / 1048576).toFixed(2) + ' MiB' +
+        (report.reusedBytes ? '\n' + (report.reusedBytes / 1048576).toFixed(2) + ' MiB reused from existing Git files.' : '') +
+        (report.cleanupPending ? '\nSome obsolete generated files could not be removed yet.' : '') +
+        (report.sourceCoverage ? '\n' + report.sourceCoverage.skipped + ' skipped sources are outside this snapshot.' : '') +
         (report.changedPaths && report.changedPaths.length ? '\nChanged files:\n' + report.changedPaths.join('\n') : '\nNo file changes.');
     }
     if (typeof report.share_enabled === 'boolean') {
@@ -112,10 +116,12 @@ function formatResult(targetId, result) {
     }).join("\n\n") : "No matching evidence. Check indexing status or try a more specific question.";
     var answer = result.answer ? "Answer (generated from retrieved evidence):\n" + result.answer + "\n\nSources:\n" : "";
     var explanation = result.explanations ? "\n\n" + result.explanations.join("\n") : "";
+    var previous = result.serving_version && result.serving_version.stale
+      ? "Showing results from the previous published index while an update is pending.\n\n" : "";
     if (targetId === "generated-answer-result" && !result.answer) {
-      return "No generated answer. Search evidence is available below." + explanation + "\n\nRetrieved sources:\n" + evidence;
+      return previous + "No generated answer. Search evidence is available below." + explanation + "\n\nRetrieved sources:\n" + evidence;
     }
-    return answer + evidence + explanation;
+    return previous + answer + evidence + explanation;
   }
   return result;
 }
@@ -268,11 +274,14 @@ document.addEventListener("DOMContentLoaded", function () {
     if (hydration.in_progress) {
       var labels = {sources: 'Reading files', projection: 'Preparing searchable text',
         exact: 'Building exact search', graph: 'Building the knowledge graph',
-        embedding: 'Reusing or creating embeddings', sparse: 'Building keyword search'};
+        embedding: 'Reusing or creating embeddings', sparse: 'Building keyword search', publish: 'Validating and publishing the index'};
       var stage = (progress.stages || []).find(function (item) { return item.stage === progress.active_stage; });
       if (progress.state === 'running' && stage) {
+        var lanes = stage.stage === 'embedding' ? progress.embedding_lanes : null;
         return (labels[stage.stage] || 'Building the index') +
           (stage.total_items ? ' · ' + stage.completed_items + ' / ' + stage.total_items : '') +
+          (lanes && lanes.media_total ? ' · Images ' + lanes.media_completed + ' / ' + lanes.media_total +
+            (lanes.image_eta_seconds === null ? '' : ' · about ' + Math.ceil(lanes.image_eta_seconds / 60) + ' min remaining for images') : '') +
           (sourceStage && sourceStage.failed_items ? ' · ' + sourceStage.failed_items + ' source errors' : '');
       }
       return progress.state === 'published' ? 'Finalizing the index and checking Git export…' : 'Preparing the workspace for indexing…';

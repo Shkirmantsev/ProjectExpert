@@ -163,6 +163,7 @@ class RetrievalResult:
     protected_count: int = 0
     support_count: int = 0
     selection_result: object = None
+    serving_version: Optional[dict] = None
 
 
 class MultiStageRetrievalPort(abc.ABC):

@@ -153,3 +153,11 @@ release gates above.
 - Native Windows regression execution and PowerShell step: NOT RUN locally;
   require a fresh CI run with this repair. The reported failures are historical
   runs, not post-repair results.
+
+## Migration stabilization evidence
+
+The scheduler test loads the persisted verified-backup status, verifies a
+recent backup suppresses probes, suppresses writes for the same generation,
+and permits the next changed generation after the cadence. The Go test suite
+passed on Linux and the test binary built for Windows amd64. Native Windows
+Rancher checkpoint cancellation, retention and restore still require acceptance.

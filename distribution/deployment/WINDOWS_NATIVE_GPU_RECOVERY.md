@@ -89,7 +89,11 @@ $env:PI_ACCELERATOR_STRICT = '1'  # optional: fail instead of accepting CPU fall
 
 These non-secret preferences may be placed in the private installed
 `deployment.env` for subsequent starts; do not commit machine paths or credentials.
-The installed verified tree is `accelerator/native-cuda/<manifest SHA256>/`.
+The installed verified binaries are under
+`%LOCALAPPDATA%/ProjectExpert/c/<24-character manifest prefix>/`. The launcher
+verifies the entire manifest hash before every activation. The project's
+`accelerator/native-cuda/selected.json` still binds the selection to the kit.
+A verified existing project-local pack can seed the short cache.
 It is isolated from Vulkan and reverified on reuse; old trees/caches are retained.
 The candidate binds to the **exact primary asset manifest**. A different primary
 release requires a newly reviewed matching manifest, rather than bypassing checks.

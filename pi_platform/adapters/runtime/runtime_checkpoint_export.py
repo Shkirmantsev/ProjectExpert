@@ -5,8 +5,10 @@ with bounded sizes, exact allowlists and checksum verification before restore.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -50,27 +52,86 @@ def extract_checkpoint(stream, destination: Path, *, max_bytes=20 * 1024**3):
         raise
 
 
-def create(target: Path, stream):
+BLOCK_BYTES = 4 * 1024**2
+MANIFEST_LIMIT = 48 * 1024**2
+
+
+def create(target: Path, stream, *, known_blocks=None):
     target = Path(target).resolve()
     cache = target / '.project-intelligence-cache'
     project_id = 'proj-' + hashlib.sha256(str(target).lower().encode()).hexdigest()[:32]
     checkpoint_root = cache / 'checkpoints'
-    checkpoint_root.mkdir(parents=True, exist_ok=True)
-    path = Path(tempfile.mkdtemp(prefix='.export-', dir=checkpoint_root)) / 'snapshot'
-    try:
-        with ProjectLock(project_id, root=cache / 'locks').acquire(timeout_seconds=120):
-            with WorkspaceSyncFence(target).lease():
-                RuntimeCheckpointService(cache).create(path)
-        with tarfile.open(fileobj=stream, mode='w|', format=tarfile.PAX_FORMAT) as archive:
-            for file in sorted(path.rglob('*')):
-                if file.is_file():
-                    archive.add(file, arcname=file.relative_to(path).as_posix(), recursive=False)
+    from ..fs.owned_job_directory import owned_job_directory
+    with owned_job_directory(checkpoint_root, '.export-') as temporary:
+        with tarfile.open(fileobj=stream, mode='w|', format=tarfile.PAX_FORMAT,
+                          bufsize=1024 * 1024, copybufsize=1024 * 1024) as archive:
+            blocks = {}
+            delivered = set(known_blocks or ())
+
+            def add_bytes(name, data):
+                info = tarfile.TarInfo(name)
+                info.mode, info.size = 0o600, len(data)
+                archive.addfile(info, io.BytesIO(data))
+
+            def emit_blocks(relative, path, size, check_deadline):
+                digest = hashlib.sha256()
+                entries = []
+                remaining = size
+                with path.open('rb') as source:
+                    while remaining:
+                        check_deadline()
+                        length = min(BLOCK_BYTES, remaining)
+                        data = source.read(length)
+                        if len(data) != length:
+                            raise CheckpointError('Checkpoint source size changed')
+                        block = hashlib.sha256(data).hexdigest()
+                        digest.update(data)
+                        entries.append(block)
+                        if block not in delivered:
+                            add_bytes('blocks/' + block, data)
+                            delivered.add(block)
+                        remaining -= length
+                blocks[relative] = entries
+                return digest.hexdigest()
+
+            def emit_file(relative, path, size, check_deadline):
+                digest = hashlib.sha256()
+                with path.open('rb') as source:
+                    class HashingReader:
+                        def read(self, length):
+                            check_deadline()
+                            block = source.read(length)
+                            digest.update(block)
+                            return block
+                    info = tarfile.TarInfo(relative)
+                    info.mode, info.size = 0o600, size
+                    archive.addfile(info, HashingReader())
+                return digest.hexdigest()
+
+            def emit_manifest(manifest):
+                if known_blocks is None:
+                    data = json.dumps(manifest, sort_keys=True).encode()
+                    if len(data) > 16 * 1024**2:
+                        raise CheckpointError('Oversized checkpoint manifest')
+                    add_bytes('checkpoint-manifest.json', data)
+                else:
+                    if len(manifest['files']) > 200000 or len(delivered) > 615121:
+                        raise CheckpointError('Incremental checkpoint exceeds entry limit')
+                    data = json.dumps({'schema_version': 2, 'checkpoint': manifest, 'blocks': blocks},
+                                      sort_keys=True, separators=(',', ':')).encode()
+                    if len(data) > MANIFEST_LIMIT:
+                        raise CheckpointError('Oversized incremental checkpoint manifest')
+                    add_bytes('checkpoint-v2.json', data)
+
+            with ProjectLock(project_id, root=cache / 'locks').acquire(timeout_seconds=120):
+                with WorkspaceSyncFence(target).lease():
+                    RuntimeCheckpointService(cache).stream(
+                        temporary, emit_file if known_blocks is None else emit_blocks, emit_manifest,
+                    )
         atomic_json(cache / 'checkpoint-status.json', {
             'last_checkpoint': datetime.now(timezone.utc).isoformat(), 'error': None,
             'state': 'streamed-awaiting-host-verification',
         })
-    finally:
-        shutil.rmtree(path.parent, ignore_errors=True)
 
 
 def main():
@@ -78,13 +139,21 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     make = sub.add_parser('create')
     make.add_argument('--target', type=Path, default=Path('/repo'))
+    make.add_argument('--incremental', action='store_true')
     restore = sub.add_parser('restore')
     restore.add_argument('--inactive-root', required=True, type=Path)
     restore.add_argument('--profile')
     args = parser.parse_args()
     try:
         if args.command == 'create':
-            create(args.target, sys.stdout.buffer)
+            known = None
+            if args.incremental:
+                raw = sys.stdin.buffer.read(410000 * 65 + 1)
+                lines = raw.splitlines()
+                if len(lines) > 410000 or any(not re.fullmatch(rb'[a-f0-9]{64}', value) for value in lines):
+                    raise CheckpointError('Invalid host checkpoint block list')
+                known = {value.decode('ascii') for value in lines}
+            create(args.target, sys.stdout.buffer, known_blocks=known)
         else:
             # Caller mounts only a newly created inactive runtime volume.
             with tempfile.TemporaryDirectory() as tmp:

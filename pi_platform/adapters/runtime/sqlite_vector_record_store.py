@@ -22,6 +22,8 @@ from contextlib import contextmanager, closing
 import array
 import datetime as _dt
 import sqlite3
+import sys
+from threading import local
 from typing import Callable, Iterable, Mapping, Sequence
 
 from pi_platform.ports.runtime.vector_record_store import (
@@ -62,7 +64,10 @@ def encode_vector_payload(
         raise VectorRecordStoreError(
             f"unsupported vector dtype {dtype!r}; use 'f' or 'd'"
         ) from None
-    return array.array(typecode, vector).tobytes()
+    values = array.array(typecode, vector)
+    if sys.byteorder != "little":
+        values.byteswap()
+    return values.tobytes()
 
 
 def decode_vector_payload(blob: bytes, *, dtype: str = "f") -> list[float]:
@@ -81,6 +86,8 @@ def decode_vector_payload(blob: bytes, *, dtype: str = "f") -> list[float]:
             f"{_width} for dtype {dtype!r}"
         )
     values.frombytes(blob)
+    if sys.byteorder != "little":
+        values.byteswap()
     return list(values)
 
 
@@ -129,13 +136,31 @@ class SqliteVectorRecordStore(VectorRecordStorePort):
         self._db = db
         self._db_path = db_path
         self._clock = clock
+        self._batch = local()
         with self._connection() as connection:
             migration_v2_add_embeddings_table(connection)
 
     @contextmanager
+    def batch_session(self):
+        """Keep the index worker's page cache between short transactions."""
+        if self._db is not None or getattr(self._batch, "connection", None) is not None:
+            yield
+            return
+        with closing(sqlite3.connect(self._db_path, isolation_level=None)) as db:
+            db.execute("PRAGMA cache_size=-32768")
+            self._batch.connection = db
+            try:
+                yield
+            finally:
+                del self._batch.connection
+
+    @contextmanager
     def _connection(self):
+        batch = getattr(self._batch, "connection", None)
         if self._db is not None:
             yield self._db
+        elif batch is not None:
+            yield batch
         else:
             # File-backed runtime stores own only operation-scoped handles.
             # A live query runtime must not keep a Windows file locked forever.

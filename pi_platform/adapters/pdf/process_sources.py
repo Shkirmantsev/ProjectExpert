@@ -73,7 +73,7 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                     embedding_model_id, pipeline_keys, workers=None, resource_pool=None,
                     diagnostics=None, memory_probe=None, estimated_worker_peak=None,
                     max_result_bytes=None, max_result_records=100000, source_timeout=None,
-                    cancellation=None, test_parser_factory=None):
+                    cancellation=None, cpu_limit=None, on_report=None, test_parser_factory=None):
     """Spawn fresh source workers; return reports in the original source order.
 
     ``test_parser_factory`` is an explicit test-only import path. It is never
@@ -92,6 +92,8 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
     if requested < 1:
         raise ValueError('PI_PDF_WORKERS must be positive')
     cpu = min(parse_worker_budget(), resource_pool.capacity if resource_pool else parse_worker_budget())
+    if cpu_limit is not None:
+        cpu = max(1, min(cpu, cpu_limit))
     threads = min(cpu, max(1, int(os.environ.get('PI_PDF_THREADS', '1'))))
     admitted = max(1, min(requested, cpu // threads))
     max_bytes = int(max_result_bytes or os.environ.get('PI_PDF_RESULT_MAX_BYTES', str(128 * 1024 * 1024)))
@@ -207,6 +209,8 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                             task['spool_sha256'] = result['spool_sha256']
                             _commit_spool(task, report, cache, max_bytes=max_bytes, max_records=max_result_records)
                             info['completed_sources'] += 1
+                            if on_report is not None:
+                                on_report(report)
                     else:
                         report = PipelineReport(source.id, source.contentHash, (), error_category='transient',
                                                 error_message=error, sources=(source,))
@@ -214,6 +218,8 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                     Path(task['spool_path']).unlink(missing_ok=True)
                     process.close()
                     if report.error_category in ('configuration_error', 'cancelled', 'internal_error'):
+                        if cancellation is not None:
+                            cancellation.cancel()
                         return tuple(reports[index] for index in sorted(reports))
         return tuple(reports[index] for index in sorted(reports))
     finally:

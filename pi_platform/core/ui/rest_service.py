@@ -227,6 +227,7 @@ class RestService(RestApiPort):
             answer=getattr(result, "llm_completion", None),
             explanations=tuple(getattr(result, "explanations", ()) or ()),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
+            serving_version=getattr(retrieval, "serving_version", None),
         )
 
     def retrieve(self, actor: UiActor, request: RetrieveRequest) -> RetrieveResult:
@@ -247,22 +248,30 @@ class RestService(RestApiPort):
             conflicts=tuple(getattr(result, "conflicts", ()) or ()),
             uncertainties=tuple(getattr(result, "uncertainties", ()) or ()),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
+            serving_version=getattr(result, "serving_version", None),
         )
 
     def sources(self, actor: UiActor) -> SourcesResult:
         self._authorise("sources", actor)
-        if self._sources is None:
-            return SourcesResult()
-        return SourcesResult(sources=tuple(self._sources.list_sources()))
+        retrieval = self._retrieval
+        if getattr(retrieval, "handle", None) is not None:
+            handle, stale = retrieval.pin()
+            sources = tuple(handle.sources.list_sources())
+            return SourcesResult(sources=sources, serving_version=retrieval.serving_version(handle, stale))
+        return SourcesResult(sources=tuple(self._sources.list_sources())) if self._sources is not None else SourcesResult()
 
     def graph(self, actor: UiActor, request: GraphRequest) -> GraphResult:
         self._authorise("graph", actor)
-        if self._graph is None:
+        retrieval = self._retrieval
+        pinned = retrieval.pin() if getattr(retrieval, "handle", None) is not None else None
+        graph = pinned[0].graph if pinned is not None else self._graph
+        if graph is None:
             return GraphResult()
-        expansion = self._graph.expand([request.entity], hops=max(1, request.depth))
+        expansion = graph.expand([request.entity], hops=max(1, request.depth))
         return GraphResult(
             nodes=tuple(getattr(expansion, "expandedEntities", ()) or ()),
             edges=tuple(getattr(expansion, "expandedRelations", ()) or ()),
+            serving_version=retrieval.serving_version(*pinned) if pinned is not None else None,
         )
 
     def wiki(self, actor: UiActor, request: WikiRequest) -> WikiResult:
@@ -286,11 +295,12 @@ class RestService(RestApiPort):
 
     def project_version(self, actor: UiActor) -> ProjectVersionResult:
         self._authorise("project-version", actor)
-        active = getattr(self, "_published_version", None)
+        handle = getattr(self._retrieval, "handle", None)
+        active = handle.version if handle is not None else None
         head = active.head if active else self._git.head(self._repo_root)
         branch = active.branch if active else self._git.current_branch(self._repo_root)
         stats_fn = getattr(self._retrieval, "stats", None)
-        stats = stats_fn() if stats_fn else {}
+        stats = (stats_fn(handle=handle) if handle is not None else stats_fn()) if stats_fn else {}
         descriptor = (
             self._capabilities.describe() if self._capabilities is not None else None
         )
@@ -298,7 +308,7 @@ class RestService(RestApiPort):
             repo=str(self._repo_root),
             head=head,
             branch=branch,
-            fingerprint=self._readiness.snapshot().working_tree_fingerprint,
+            fingerprint=active.working_tree_fingerprint if active else self._readiness.snapshot().working_tree_fingerprint,
             knowledge_schema_version=str(
                 getattr(descriptor, "knowledgeSchemaVersion", "") or ""
             ),

@@ -224,8 +224,11 @@ class RetrievalAdminRoutes:
                     message = str(exc)
                     if kind.startswith('knowledge.'):
                         from pi_platform.adapters.sync.portable_format import PortableSnapshotError
+                        from pi_platform.ports import ApprovalRejected
                         message = ('Retained generated files require owner-reviewed cleanup; review Git history before retrying'
                             if isinstance(exc, PortableSnapshotError) and 'cleanup' in str(exc) else
+                            'Publication approval expired. Review the current Git proposal and submit it again.'
+                            if isinstance(exc, ApprovalRejected) and exc.reason == 'expired' else
                             'Knowledge operation failed; review project settings, authorization and snapshot compatibility')
                     self.set_job_progress(job_id, status="failed", message=message)
                 else:
@@ -303,10 +306,12 @@ class RetrievalAdminRoutes:
                 if operation == 'export' and not self.knowledge_sync.settings()['share_enabled']:
                     return RouteResponse.error(409, error='Enable safe Git export in Sharing preferences first. Reindex once if older results need portable identities.', code='sharing-disabled')
                 if operation == 'publish':
-                    proposal = self.knowledge_sync.proposal(payload.get('stagingId'))
-                    if payload.get('snapshotId') != proposal['snapshotId']:
+                    snapshot_id = payload.get('snapshotId')
+                    if not isinstance(snapshot_id, str):
                         raise ValueError('Review the current proposal before publishing')
-                    details = {'stagingId': proposal['stagingId']}
+                    proposal = self.knowledge_sync.proposal_metadata(
+                        payload.get('stagingId'), snapshot_id=snapshot_id)
+                    details = {key: proposal[key] for key in ('stagingId', 'snapshotId')}
                 elif payload:
                     raise ValueError('Operation takes no parameters; use project settings')
                 job = self.enqueue_job('reindex' if operation == 'reindex' else 'knowledge.' + operation, **details)

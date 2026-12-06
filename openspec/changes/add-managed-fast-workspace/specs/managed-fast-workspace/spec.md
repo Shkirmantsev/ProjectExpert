@@ -51,3 +51,21 @@ Status SHALL distinguish source generation, active index generation, pending wor
 
 - **WHEN** a target platform or GPU cannot be exercised
 - **THEN** its acceptance is recorded as NOT TESTED and auto promotion remains disabled.
+
+### Requirement: Scheduled backups honor cadence and generation identity across restarts
+
+The workspace supervisor SHALL limit generation probes to once per five minutes or less often. Scheduled full backups SHALL run only after the configured minimum interval and only for a changed published generation when a prior verified backup exists. The default interval SHALL be 1440 minutes and default retention SHALL preserve one verified backup. A manual backup SHALL remain independently available. Cancellation before verified publication SHALL preserve the previous backup.
+
+#### Scenario: The supervisor restarts after a successful backup
+
+- **WHEN** the supervisor restarts or repeatedly observes the same published generation
+- **THEN** it SHALL honor the persisted interval and skip another scheduled backup of that generation
+
+### Requirement: Stop can cancel a blocked archive transfer
+
+The host helper SHALL make its archive transfer interruptible on stop and SHALL distinguish transfer from fenced publication in operation status. After the archive is sent, stop SHALL wait for the bounded safe commit procedure.
+
+#### Scenario: Stop is requested while writing the archive
+
+- **WHEN** source bytes are still being streamed
+- **THEN** stop SHALL cancel the transfer child and let the existing receiver integrity checks guard the previous published workspace

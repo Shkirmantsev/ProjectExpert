@@ -50,6 +50,8 @@ class NativeGenerationRecoveryTests(unittest.TestCase):
         (self.root / 'shipping.md').unlink()
         third, returned = self.build()
         self.assertTrue(returned.extra['dense_generation_loaded'])
+        self.assertEqual(returned.dense_index._vectors, {})
+        self.assertEqual(returned.dense_index.stats()['vectors'], len(returned.extra['chunk_ids']))
         self.assertEqual(third['new_vectors'], 0)
         self.assertEqual(index.read_bytes(), original_bytes)
         self.assertEqual(index.stat().st_mtime_ns, modified_at)

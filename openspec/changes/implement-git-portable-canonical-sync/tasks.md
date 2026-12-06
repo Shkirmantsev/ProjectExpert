@@ -27,3 +27,13 @@ silently adopted or archives marked complete.
 - [x] Run the complete local harness without graph skips (2,018 tests, 20 skips).
 - [x] Verify Windows 3.11/3.13 unit and full jobs on merged baseline f00268b,
   run 43643312759. These baseline results do not certify unpushed remediation.
+
+## Migration stabilization
+
+- [x] Reproduce duplicate publication scans, premature expiry and mismatched budgets.
+- [x] Queue using bounded metadata and carry exact reviewed identifiers to the worker.
+- [x] Verify staged content once during publish and keep installed hash checks.
+- [x] Apply shared scoped capacity and approval settings.
+- [x] Remove incomplete proposals on handled staging failures.
+- [x] Optimize portable import during warm refresh without dropping checked context.
+- [ ] Measure publication at report scale and verify restoration on a packaged Windows host.

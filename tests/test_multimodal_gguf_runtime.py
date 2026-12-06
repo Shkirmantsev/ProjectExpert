@@ -9,6 +9,8 @@ fabricated vector.
 import json
 import math
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -66,6 +68,13 @@ class MultimodalAdapterTests(unittest.TestCase):
         model._request = runtime.request
         return model, runtime
 
+    def _media_path(self, name, data):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / name
+        path.write_bytes(data)
+        return str(path)
+
     def test_text_request_uses_the_query_task_prompt(self):
         model, runtime = self.make()
         model.embed_request(EmbeddingRequest("refund policy", EmbeddingRole.QUERY))
@@ -87,13 +96,8 @@ class MultimodalAdapterTests(unittest.TestCase):
 
     def test_image_request_is_shaped_as_a_content_part(self):
         model, runtime = self.make()
-        with patch("pathlib.Path.is_file", return_value=True), \
-             patch("pathlib.Path.stat") as stat, \
-             patch("pathlib.Path.read_bytes", return_value=b"\x89PNG\r\n\x1a\n"):
-            stat.return_value.st_size = 64
-            model.embed_request(
-                EmbeddingRequest("a diagram", EmbeddingRole.DOCUMENT, image_path="/tmp/a.png")
-            )
+        path = self._media_path("a.png", b"\x89PNG\r\n\x1a\n")
+        model.embed_request(EmbeddingRequest("a diagram", EmbeddingRole.DOCUMENT, image_path=path))
         content = runtime.last_payload["input"][0]["content"]
         self.assertEqual(content[0]["type"], "text")
         self.assertEqual(content[1]["type"], "image_url")
@@ -101,26 +105,16 @@ class MultimodalAdapterTests(unittest.TestCase):
 
     def test_audio_request_is_shaped_as_an_input_audio_part(self):
         model, runtime = self.make()
-        with patch("pathlib.Path.is_file", return_value=True), \
-             patch("pathlib.Path.stat") as stat, \
-             patch("pathlib.Path.read_bytes", return_value=b"RIFF"):
-            stat.return_value.st_size = 64
-            model.embed_request(
-                EmbeddingRequest("a recording", EmbeddingRole.DOCUMENT, audio_path="/tmp/a.wav")
-            )
+        path = self._media_path("a.wav", b"RIFF")
+        model.embed_request(EmbeddingRequest("a recording", EmbeddingRole.DOCUMENT, audio_path=path))
         content = runtime.last_payload["input"][0]["content"]
         self.assertEqual(content[1]["type"], "input_audio")
         self.assertIn("data", content[1]["input_audio"])
 
     def test_video_request_is_shaped_as_an_input_video_part(self):
         model, runtime = self.make()
-        with patch("pathlib.Path.is_file", return_value=True), \
-             patch("pathlib.Path.stat") as stat, \
-             patch("pathlib.Path.read_bytes", return_value=b"\x00\x00"):
-            stat.return_value.st_size = 64
-            model.embed_request(
-                EmbeddingRequest("a clip", EmbeddingRole.DOCUMENT, video_path="/tmp/a.mp4")
-            )
+        path = self._media_path("a.mp4", b"\x00\x00")
+        model.embed_request(EmbeddingRequest("a clip", EmbeddingRole.DOCUMENT, video_path=path))
         content = runtime.last_payload["input"][0]["content"]
         self.assertEqual(content[1]["type"], "input_video")
 

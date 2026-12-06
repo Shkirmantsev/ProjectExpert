@@ -29,6 +29,25 @@ The indexing response/UI status exposes the automatic proposal and import counts
 Existing caches with older identities may have a one-time rebuild on
 the first refresh after upgrading. Compatible records are reused.
 
+The browser schedules **Write reviewed Git files** using the proposal identifiers.
+The worker checks the same reviewed snapshot, validates staged contents once and
+checks installed file hashes before replacing the root. Authorization, policy
+and generation checks still apply. The previous root remains readable if the
+job fails.
+
+Set `PI_PORTABLE_MAX_TOTAL_MIB` in the application environment to raise the
+total allowance for large repositories. The default is 2048 MiB and the
+allowed range is 1–8192 MiB. The default file cap is 8 MiB. Verification,
+staging and the retained-file audit use the same total byte and file limits.
+Use matching limits in any installation that verifies or restores the export.
+Allow disk space for both the staged proposal and files written to the checkout.
+
+Browser publication approvals last up to 24 hours by default.
+`PI_OPERATOR_APPROVAL_TTL_SECONDS` allows 1–86400 seconds for publication
+grants issued by the browser workflow. Saving enabled automatic export
+preferences renews its approval. Headless callers supply their own signed
+approval.
+
 Use an operator-issued signed `materialise` token scoped to the target repository
 and the proposal snapshotId. Publication rechecks source version and generation:
 
@@ -218,3 +237,19 @@ are exported. Unknown semantic confidentiality cannot be guaranteed by a recogni
 The default 8 MiB file cap and all storage budgets still apply. No product operation
 runs Git add, commit or push. Upgrade older readers before using checked-context
 snapshots; unsupported readers fail closed rather than import partial source caches.
+
+A staging job that returns a handled error removes its incomplete private
+proposal. Existing reviewable proposals are preserved. A subsequent spool or
+checkpoint export cleans its own abandoned temporary directories after checking
+the owner lease. Older unmarked output requires an operator to assess it.
+
+An ordinary refresh can reuse a previously verified snapshot through a bounded
+private receipt. It streams the referenced shard checksums again without
+rebuilding the complete spool when compatible records are already local.
+Restore and missing compatible records still trigger full verification. Checked
+text fragments are evaluated against current source and confidentiality policy.
+
+When `PI_INDEX_REQUIRE_COMPLETE=0`, export can publish the successful, eligible
+scope of an index that skipped isolated invalid sources. The manifest includes
+`sourceCoverage`. A strict installation refuses to export that partial
+generation. Confidential and excluded sources are still governed separately.

@@ -56,25 +56,6 @@ Then the help output lists `list`, `status`, `pull`, `verify` and
 And the default `start` flow does not require invoking any of them
 explicitly
 
-### Requirement: first-start wizard
-
-When the runtime cache has no model selection, the web control
-plane MUST display a first-start wizard with the target repository
-confirmation, the embedding model choice (EmbeddingGemma 2 or Qwen3
-Embedding 0.6B), the execution device (auto, CPU, GPU) and the
-document processing toggle. The wizard MUST end with a single
-"initialise and build search index" action.
-
-#### Scenario: first-start wizard offers two model choices (verifies: first-start wizard)
-
-Given the runtime cache has no model selection
-When the operator opens the web control plane root URL
-Then a first-start wizard renders
-And the wizard offers EmbeddingGemma 2 and Qwen3-Embedding-0.6B
-And the wizard offers Auto, CPU and GPU device choices
-And the wizard offers a Docling toggle
-And a single action initiates initialisation and indexing
-
 ### Requirement: model switch UX
 
 The platform MUST support switching the active embedding model at

@@ -27,16 +27,6 @@ Given a built candidate whose model cannot load
 When the release smoke check runs
 Then publication fails before updating development tags.
 
-### Requirement: GPU-independent default
-The default deployment MUST run real embedding inference on CPU without requiring
-CUDA or Vulkan drivers. Documentation MUST distinguish compatibility with hosts
-having office graphics from GPU-accelerated inference.
-
-#### Scenario: No accelerator available
-Given a Linux or Windows host with no supported GPU passthrough
-When the default deployment starts
-Then the selected real embedding model executes on CPU.
-
 ### Requirement: Optional real GPU embeddings
 The kit MUST provide both CPU execution and optional Gemma or Qwen GGUF Vulkan or CUDA
 execution. Windows GPU setup MUST obtain a pinned native runtime and model

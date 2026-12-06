@@ -42,8 +42,41 @@ def _valid_exact(path, fingerprint, expected):
         return False
 
 
-def build_exact(path, documents, fingerprint, *, batch_size=256, progress=None):
-    """Resume committed rows; backup live WAL into a self-contained final file."""
+def _seed_exact(previous, building, fingerprint, expected):
+    """Clone the published index and remove only rows missing or changed."""
+    seed = building.with_suffix('.seed.tmp')
+    seed.unlink(missing_ok=True)
+    try:
+        with closing(sqlite3.connect(f'{previous.resolve().as_uri()}?mode=ro', uri=True)) as source, \
+                closing(sqlite3.connect(seed)) as db:
+            if source.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                return
+            source.backup(db)
+            db.execute('PRAGMA journal_mode=DELETE')
+            with db:
+                db.execute('CREATE TEMP TABLE discarded(chunk_id TEXT PRIMARY KEY)')
+                db.executemany('INSERT INTO discarded VALUES(?)', (
+                    (cid,) for cid, digest in db.execute('SELECT chunk_id,text_hash FROM build_chunks')
+                    if expected.get(cid) != digest
+                ))
+                if db.execute('SELECT 1 FROM discarded LIMIT 1').fetchone():
+                    db.execute("""DELETE FROM runtime_fulltext_fts WHERE rowid IN (
+                        SELECT f.rowid FROM runtime_fulltext_fts f JOIN discarded d ON d.chunk_id=f.document_id)""")
+                    db.execute('DELETE FROM build_chunks WHERE chunk_id IN (SELECT chunk_id FROM discarded)')
+                db.execute('UPDATE build_identity SET fingerprint=?', (fingerprint,))
+        os.replace(seed, building)
+    except sqlite3.DatabaseError as exc:
+        # A corrupt/older derived artifact is optional. Disk or I/O errors
+        # must still surface and leave the published index intact.
+        if getattr(exc, 'sqlite_errorcode', None) not in {
+                sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CANTOPEN}:
+            raise
+    finally:
+        seed.unlink(missing_ok=True)
+
+
+def build_exact(path, documents, fingerprint, *, previous_path=None, batch_size=2048, progress=None):
+    """Resume committed rows and promote the same closed, standalone file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     documents = sorted(documents, key=lambda row: row[0])
@@ -55,6 +88,8 @@ def build_exact(path, documents, fingerprint, *, batch_size=256, progress=None):
             progress(len(documents), len(documents))
         return SqliteFtsFullTextIndex(db_path=str(path))
     building = path.with_name(path.stem + '.building.sqlite')
+    if not building.exists() and previous_path and previous_path != path and previous_path.is_file():
+        _seed_exact(previous_path, building, fingerprint, expected)
     with closing(sqlite3.connect(building)) as db:
         if db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
             raise RuntimeError('Exact index requires SQLite WAL support')
@@ -95,27 +130,19 @@ def build_exact(path, documents, fingerprint, *, batch_size=256, progress=None):
                 progress(count, len(documents))
         if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] != 0:
             raise RuntimeError('Exact artifact WAL checkpoint is busy')
-        temporary = path.with_name(path.name + '.ready.tmp')
-        with closing(sqlite3.connect(temporary)) as standalone:
-            db.backup(standalone)
-            standalone.execute('PRAGMA journal_mode=DELETE')
-            if standalone.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                raise RuntimeError('Exact artifact integrity validation failed')
-    if not _valid_exact(temporary, fingerprint, expected):
-        raise RuntimeError('Exact artifact row validation failed')
-    with temporary.open('r+b') as handle:
+        if db.execute('PRAGMA journal_mode=DELETE').fetchone()[0].lower() != 'delete':
+            raise RuntimeError('Exact artifact could not leave WAL mode')
+    if not _valid_exact(building, fingerprint, expected):
+        raise RuntimeError('Exact artifact validation failed')
+    with building.open('r+b') as handle:
         os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    os.replace(building, path)
     if os.name == 'posix':
         fd = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
-    # Retain committed staging until final promotion is known complete. Deleting
-    # closed files here is safe and never touches a previously served artifact.
-    for suffix in ('', '-wal', '-shm'):
-        building.with_name(building.name + suffix).unlink(missing_ok=True)
     return SqliteFtsFullTextIndex(db_path=str(path))
 
 

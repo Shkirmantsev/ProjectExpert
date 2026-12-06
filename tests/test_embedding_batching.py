@@ -187,6 +187,36 @@ class LlamaBatchTests(unittest.TestCase):
             self.assertEqual(LlamaCppEmbeddingModel()._batch_size, 32)
         self.assertEqual(LlamaCppEmbeddingModel(batch_size=3)._batch_size, 3)
 
+    def test_http_media_rejection_is_an_input_error_but_server_unavailability_is_not(self):
+        import urllib.error
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError, EmbeddingInputError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'runtime-key'
+            key.write_text('a' * 40)
+            with patch.dict(os.environ, {'PI_LLAMA_AUTH': 'managed-token'}):
+                model = LlamaCppEmbeddingModel(key_file=str(key))
+            model._ready = True
+            for status, expected in ((422, EmbeddingInputError), (503, EmbeddingEndpointError)):
+                error = urllib.error.HTTPError('http://127.0.0.1:8769', status, 'fixture', {}, None)
+                with patch('urllib.request.OpenerDirector.open', side_effect=error):
+                    with self.assertRaises(expected):
+                        model._embed_group([{'content': [{'type': 'image_url'}]}])
+                self.assertEqual(model._ready, status == 422)
+
+    def test_media_requests_do_not_fragment_text_batches_and_order_is_preserved(self):
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+
+        model, calls = self.make(batch_size=3)
+        requests = [EmbeddingRequest(text, EmbeddingRole.DOCUMENT) for text in ('a', 'b', 'c', 'd')]
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'fixture.png'
+            image.write_bytes(b'fixture')
+            requests.insert(1, EmbeddingRequest('image', EmbeddingRole.DOCUMENT, image_path=str(image)))
+            model._modalities = frozenset({'text', 'image'})
+            self.assertEqual(len(model.embed_requests(requests)), 5)
+        self.assertEqual([len(batch) for batch in calls if isinstance(batch[0], str)], [3, 1])
+
     def test_text_batch_respects_item_and_prompted_token_budgets(self):
         model, calls = self.make(batch_size=3, max_batch_tokens=4, token_counter=lambda text: 2)
         self.assertEqual(len(model.embed_batch(['a', 'b', 'c', 'd', 'e'])), 5)

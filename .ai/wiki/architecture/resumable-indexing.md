@@ -29,15 +29,35 @@ Fresh source and kit defaults now use resumable indexing, parallel parsing and
 bounded embedding batches; explicit legacy settings remain supported. Deployment Make targets allow isolated file errors by default through
 `ALLOW_SKIPPED_SOURCES=1`. Operators can require complete indexing with
 `ALLOW_SKIPPED_SOURCES=0`.
-The fenced source stage records indexed and skipped totals before embedding.
-The validated local candidate serves search and MCP with that coverage; Git
-export requires zero skips.
+The fenced source stage records indexed and skipped totals, including definitive
+runtime input rejections. Permissive Git export carries the source coverage and
+selects only indexed sources. Strict Git export requires complete coverage.
+A bounded worker can build exact, graph and sparse artifacts while embeddings
+run. Warm sparse updates reuse unchanged tokenized documents in the serving process.
+An incremental FTS build seeds a private clone, changes only affected rows,
+and promotes the closed candidate without creating a second database copy.
+Search, task context, and UI graph and source reads share one published generation.
 
 For supported text adapters, strict UTF-8 and BOM handling precede automatic
 Windows-1251 and Windows-1252 fallback. The decoder records the selected
 encoding and includes its revision in the source cache and retry identity.
 See [source recovery](../../../docs/PRODUCTION_SOURCE_RECOVERY.md) for
 overrides and operator diagnostics.
+
+PDF and regular parsing share CPU admission and cancel their sibling on fatal
+failure. Eligible committed text projections can warm the vector store while
+parsers run. Mixed indexing windows distribute image work, and the GGUF adapter
+packs text without singleton image calls splitting its batches.
+
+Portable Git export reuses byte-identical installed objects and persists
+unchanged canonical record bodies in its private cache. The existing v2 format
+remains the Git interchange contract. Publication verifies content and switches
+the root before removing obsolete generated objects it can attribute to the
+previous root. Unowned and newly restricted objects require review.
+
+Managed checkpoints transmit missing content blocks to a host store and retain
+the v1 restore path. The most recent valid runtime remains recoverable if a new
+checkpoint fails verification. This reduces future WSL writes and host transfer.
 
 Existing operator environments remain preserved, with an explicit preview/backup migration. Source deployment now requires
 verified offline asset seeding and fails closed when release pins/files are
@@ -46,7 +66,6 @@ missing. The licensed inventory is reviewed; actual registry publication remains
 trusted-merge flow: computed reviewed-manifest hash, reuse/build/push, immutable
 job outputs and generated matching-kit binding without a second metadata PR.
 Full offline OCI asset release,
-hardware acceptance, automatic artifact GC
-and stale-version-safe last-good UI serving remain unverified or unimplemented;
+hardware acceptance and automatic artifact GC remain open;
 the operator guide enumerates these differences from the supplied full design.
 Do not infer production performance or complete release readiness from unit tests.

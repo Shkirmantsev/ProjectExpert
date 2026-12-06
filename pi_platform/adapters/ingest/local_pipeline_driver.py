@@ -798,13 +798,21 @@ class LocalPipelineDriver(PipelineDriverPort):
         )
         return report(category.value, message)
 
-    def run_many(self, sources, project_root, *, cancellation=None, cache=None):
+    def run_many(self, sources, project_root, *, cancellation=None, cache=None, worker_limit=None, on_report=None):
         from concurrent.futures import ThreadPoolExecutor
         import logging
         log = logging.getLogger(__name__)
         active = cache if cache is not None else self._cache
         reports = []
         workers = self.parse_workers if self._parallel_safe and hasattr(active, "source_buffer") else 1
+        if worker_limit is not None:
+            workers = min(workers, worker_limit)
+        fatal_categories = {"configuration_error", "internal_error", "cancelled"}
+
+        def accept(result):
+            reports.append(result)
+            return result.error_category not in fatal_categories
+
         diagnostics = self.last_admission = {
             "cpu_worker_limit": workers, "peak_pending_workers": 0,
             "peak_reserved_bytes": 0, "minimum_memory_budget_bytes": None,
@@ -812,16 +820,29 @@ class LocalPipelineDriver(PipelineDriverPort):
             "memory_limited_sources": 0,
         }
 
-        def execute(source):
-            cost = self.resource_pool.capacity if source.family == "pdf" else 1
+        def execute(source, *, exclusive=False):
+            cost = self.resource_pool.capacity if exclusive or source.family == "pdf" else 1
             with self.resource_pool.acquire(cost):
-                return self.run(source, project_root, cancellation=cancellation, cache=active)
+                result = self.run(source, project_root, cancellation=cancellation, cache=active)
+            # Notify streaming consumers on completion, before deterministic
+            # collection. Backpressure must not hold a parser's CPU token.
+            if result.error_category in fatal_categories:
+                if cancellation is not None:
+                    cancellation.cancel()
+            elif on_report is not None:
+                on_report(result)
+            return result
 
         if workers == 1:
             for source in sources:
-                result = execute(source)
-                reports.append(result)
-                if result.error_category in ("configuration_error", "cancelled"):
+                exclusive = False
+                if worker_limit is not None:
+                    available = self.memory_probe()
+                    estimate = self.worker_peak_estimator(source)
+                    exclusive = (available is None or estimate is None or
+                                 estimate > available * self.memory_target_percent / 100)
+                result = execute(source, exclusive=exclusive)
+                if not accept(result):
                     break
             return tuple(reports)
 
@@ -833,8 +854,7 @@ class LocalPipelineDriver(PipelineDriverPort):
             future, estimate = pending.pop(0)
             result = future.result()
             reserved -= estimate
-            reports.append(result)
-            return result.error_category not in ("configuration_error", "cancelled")
+            return accept(result)
 
         try:
             with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -851,7 +871,7 @@ class LocalPipelineDriver(PipelineDriverPort):
                         diagnostics["minimum_memory_budget_bytes"] = budget if previous is None else min(previous, budget)
                     # Unknown/oversized documents get exclusive admission. This bounds
                     # parallel allocations; it does not claim a hard per-source RSS cap.
-                    serial = source.family in ("pdf", "office") or estimate is None or budget is None or estimate > budget
+                    serial = source.family == "pdf" or estimate is None or budget is None or estimate > budget
                     if serial:
                         diagnostics["serialized_sources"] += 1
                         if estimate is None or budget is None:
@@ -863,9 +883,7 @@ class LocalPipelineDriver(PipelineDriverPort):
                         while pending:
                             if not collect_first():
                                 return tuple(reports)
-                        result = execute(source)
-                        reports.append(result)
-                        if result.error_category in ("configuration_error", "cancelled"):
+                        if not accept(execute(source, exclusive=True)):
                             break
                         continue
                     limited = False

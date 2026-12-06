@@ -1191,7 +1191,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         first_refresh = False
         print(json.dumps({"status": "ready", **summary}), flush=True)
-        active = getattr(service, "_published_version", None)
+        active = service._retrieval.version
         if active is not None:
             return ProjectVersionState(active.head, active.branch, active.working_tree_fingerprint)
 
@@ -1239,7 +1239,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         elif kind == 'knowledge.publish':
             # The monitor detects actual canonical root changes, including
             # changes from other processes. An identical export needs no refresh.
-            return knowledge_sync.publish(details['stagingId'])
+            return knowledge_sync.publish(details['stagingId'], snapshot_id=details['snapshotId'])
         elif kind == "models.pull":
             result = _cmd_models_pull(argparse.Namespace(target=target, alias=details["alias"]))
             if result:
@@ -1253,7 +1253,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             service=service, readiness=readiness, **kw), authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
-    monitor = PollingProjectVersionMonitor(target, on_change=refresh, on_error=failed, cache_root=cache_root)
+    monitor = PollingProjectVersionMonitor(
+        target, on_change=refresh, on_error=failed, cache_root=cache_root,
+        debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+    )
     server.refresh_requested = monitor.request_refresh
     server.start_background()
     print(json.dumps({
@@ -1287,13 +1290,16 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from ..core.sync.version_monitor import PollingProjectVersionMonitor, ProjectVersionState
     def refresh(_event):
         _bootstrap_and_index_target(target, service=service, readiness=readiness, cache_root=cache_root)
-        active = getattr(service, "_published_version", None)
+        active = service._retrieval.version
         if active is not None:
             return ProjectVersionState(active.head, active.branch, active.working_tree_fingerprint)
     def failed(exc):
         readiness.record_failure(str(exc))
         readiness.end_refresh()
-    monitor = PollingProjectVersionMonitor(target, on_change=refresh, on_error=failed, cache_root=cache_root)
+    monitor = PollingProjectVersionMonitor(
+        target, on_change=refresh, on_error=failed, cache_root=cache_root,
+        debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+    )
     if auto_hydrate:
         try:
             monitor.poll_once()
@@ -2471,6 +2477,9 @@ def _bootstrap_and_index_target_locked(
     from ..adapters.orchestration.managed_runtime import apply_selection
     managed_execution = apply_selection(cache_root, initial_config.embedding_model, initial_config.embedding_device)
 
+    from ..core.sync.version_monitor import retrieval_policy_identity
+    published_policy = retrieval_policy_identity(target, cache_root)
+    publication_epoch = readiness.configuration_epoch
     before = read_project_version(target, cache_root=cache_root)
     transient_readiness = DefaultKnowledgeReadiness()
     hydrate_report = hydrate_and_reconcile_target(
@@ -2491,10 +2500,12 @@ def _bootstrap_and_index_target_locked(
         previous_inventory=prev_inv,
         new_inventory=fresh_inv,
     )
+    previous_runtime = service._retrieval.runtime if service is not None else None
     try:
         runtime = index_repository(
             target=target, cache_root=cache_root, inventory=merged_inv,
             previous_inventory=prev_inv, settings=settings, restore_only=restore_only,
+            previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
             cli_overrides={
                 **operator_overrides,
                 **({"embedding_model": model_alias} if model_alias else {}),
@@ -2562,8 +2573,7 @@ def _bootstrap_and_index_target_locked(
         discovery.persist(merged_inv, inv_path)
         if service is not None:
             from ..adapters.ui.composition import publish_runtime
-            publish_runtime(service, runtime)
-            service._published_version = active_ver
+            publish_runtime(service, runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
     readiness.record_hydrate(hydrate_report)
     readiness.record_reconcile(
         transient_readiness._reconcile_report,
@@ -2639,13 +2649,15 @@ def _bootstrap_and_index_target_locked(
                         RuntimeSnapshotService(cache_root=cache_root).commit(
                             active=active_ver, manifest=manifest_snap, source=source_snap)
                         if service is not None:
-                            service._published_version = active_ver
+                            service._retrieval.publish(runtime, version=active_ver, policy=published_policy, epoch=publication_epoch)
         except ApprovalRejected as exc:
             portable_export = {"state": "approval-expired" if exc.reason == "expired" else "failed"}
         except Exception:
             # Query publication already succeeded; export status is independent.
-            portable_export = {"state": "blocked-by-skips" if runtime.extra.get("source_coverage", {}).get("skipped") else "failed",
-                               "error": "Safe export requires a complete index and operator authorization"}
+            blocked = (os.environ.get('PI_INDEX_REQUIRE_COMPLETE', '1') != '0'
+                       and runtime.extra.get("source_coverage", {}).get("skipped"))
+            portable_export = {"state": "blocked-by-skips" if blocked else "failed",
+                               "error": "Safe export requires a current published generation and operator authorization"}
     runtime.extra["portable_export"] = portable_export
     return {
         "source_parse_hits": runtime.extra.get("source_parse_hits", 0),

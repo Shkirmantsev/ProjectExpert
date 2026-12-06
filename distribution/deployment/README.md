@@ -595,6 +595,29 @@ container, and reconnect the MCP client to refresh discovery.
 
 Set `PI_WORKSPACE_MODE=volume` in `deployment.env` to use the packaged native helper. `auto` also selects managed volumes on Windows. On Linux, `auto` selects volumes for WSL `/mnt/<drive>` checkouts and direct bind mounts elsewhere; explicit `bind` always uses direct host mounts. Mutating `up`, `run`, and `restart` prepare and synchronize before application execution. `up` and `restart` start session supervision; `config`, logs, and status never initialize storage. The generated `workspace.env` is persistent local state; do not edit it. Normal shutdown first quiesces supervision and retains both volumes; it does not wait for a new full checkpoint. Use `./stop.ps1 -Backup` for explicit backup-and-stop: backup failure aborts container shutdown. If an importer is still committing at the bounded stop deadline, `STOP_PENDING` leaves the containers running; retry stop after the safe commit. Scheduled backups and the explicit helper backup command remain available.
 
+Scheduled backups default to a 1440-minute minimum interval and run only for a
+changed published generation. The last verified backup is recorded across
+supervisor restarts. Set `PI_RUNTIME_BACKUP_INTERVAL_MINUTES` to change the
+minimum, `PI_RUNTIME_BACKUP_RETENTION` to keep 1–32 verified copies (default 1,
+subject to the existing disk budget), or `PI_RUNTIME_BACKUP_DIR` to put backups
+on a different host disk. `PI_RUNTIME_BACKUP=off` disables backup creation.
+Choose the destination before releasing a kit to a disk-constrained machine.
+The first incremental checkpoint sends all verified blocks. Later checkpoints
+send missing blocks of up to 4 MiB and a new generation manifest. The helper
+checks host free space before backup and before writing new blocks. Checkpoints
+are stored under `incremental-*/generations/` next to that store's `objects/`
+directory. Keep both when moving backups. The recorded generation path is
+accepted by restore, as are existing v1 directory checkpoints. Keep a v1 backup
+if an older workspace agent may need to restore it.
+
+Stable runtime files stream directly out of the volume. If a reader pins SQLite
+WAL pages, the service stages a standalone copy of that database only and
+removes it after streaming. The host verifies the reconstructed data before
+publishing a manifest. Retention applies to the incremental store and removes
+only blocks unreferenced by retained generations. Existing v1 backups stay
+available. Lower write volume slows VHDX growth. It cannot reclaim previously
+allocated VHDX blocks.
+
 The default supervisor is session-only. For explicit per-user login startup, run `bash workspace-autostart.sh install` on Linux (systemd user session) or `./workspace-autostart.ps1 -Action Install` on Windows (Task Scheduler). These commands register a task only when invoked; launchers never register one. Remove using `uninstall` / `-Action Uninstall`. Linux login startup does not imply system-wide lingering. Windows native login execution requires platform acceptance testing.
 
 Release kit images contain Linux amd64 and Windows amd64 helper binaries and `workspace-agent-SHA256SUMS`; wrappers verify the selected binary before execution. A source-only template export lacks these release-built executables and cannot start volume mode until they are supplied with matching checksums.
@@ -606,6 +629,24 @@ indexer continues. `/health/ready` retains the consistency gate. Use
 `bash ./wait-ready.sh` or `.\wait-ready.ps1` when a complete retrieval index is
 required before continuing. A live process with failed indexing stays live;
 inspect `/api/v1/indexing-status` and logs for indexing failures.
+
+An empty or corrupt image is recorded as `invalid_media` before embedding. The kit's
+permissive indexing default can publish the other sources. Use
+`platform-index-failures` to locate the skipped file and update the index after
+repair. Strict completeness blocks publication when one of these sources fails.
+
+For portable Git snapshots, set `PI_PORTABLE_MAX_TOTAL_MIB` to a supported
+limit up to 8192 MiB when the 2048 MiB default is insufficient. Use the same
+limit when restoring. The default shard size stays 8 MiB.
+`PI_OPERATOR_APPROVAL_TTL_SECONDS` sets the lifetime for browser publication
+grants and defaults to 86400 seconds. The generic approval lifetime is separate.
+
+Windows setup writes its probe result as a candidate. The active
+`accelerator/plan.json` changes after Compose accepts the selection. If
+replacement startup fails while a plan was active, the launcher attempts to
+reapply that plan. Automatic measurement is skipped while production is
+running. The short asset cache and process creation identity apply to Windows
+PowerShell 5.1 and PowerShell 7. See the [native GPU recovery guide](WINDOWS_NATIVE_GPU_RECOVERY.md).
 
 ## Enterprise certificate trust
 

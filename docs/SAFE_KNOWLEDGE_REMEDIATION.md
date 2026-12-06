@@ -28,7 +28,7 @@ privately mounted file (POSIX group/other permissions must be absent). Existing
 environment keys remain compatible. No signing value belongs in deployment.env.
 
 **Automatic export after Reindex** defaults off. Authenticated administrators can
-enable a repository-scoped one-hour grant; save again to renew it. Export failure
+enable a repository-scoped publication grant (24 hours by default); save again to renew it. Export failure
 does not invalidate local indexing. Saved UI preferences override legacy export
 environment modes. Preferences, exact-byte source reviews, grants and job history
 remain in ignored runtime storage across kit upgrades. Restarted running jobs

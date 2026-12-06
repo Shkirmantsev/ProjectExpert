@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .portable_format import (
-    ROOT, PortableSnapshotError, decode, read_snapshot, sha, source_path, spool,
+    ROOT, PortableSnapshotError, decode, incremental_spool, read_snapshot, sha, snapshot_budget, source_path, spool,
 )
 
 
@@ -25,6 +25,11 @@ def validate_payload(raw, *, local_root=None):
         body = json.loads(raw)
     except (ValueError, TypeError) as exc:
         raise PortableSnapshotError('Invalid canonical payload') from exc
+    return validate_payload_body(body, local_root=local_root)
+
+
+def validate_payload_body(body, *, local_root=None):
+    """Apply the export policy to an already decoded JSON object."""
     if not isinstance(body, dict):
         raise PortableSnapshotError('Canonical payload must be a JSON object')
     chunk = body.get('chunk', body)
@@ -133,20 +138,20 @@ def validate_records(db):
         raise PortableSnapshotError('Unowned portable payload')
     # Chunk identities bind vectors to permitted source membership.
     db.execute('CREATE TEMP TABLE chunks(id TEXT PRIMARY KEY,content_hash TEXT,text_hash TEXT,preferred INTEGER)')
-    db.execute('CREATE TEMP TABLE facts(id TEXT PRIMARY KEY)')
-    db.execute('CREATE TEMP TABLE refs(id TEXT NOT NULL)')
+    db.execute('CREATE TEMP TABLE verified_facts(id TEXT PRIMARY KEY)')
+    db.execute('CREATE TEMP TABLE verified_refs(id TEXT NOT NULL)')
     db.execute('CREATE TEMP TABLE pdf_chunks(id TEXT PRIMARY KEY,image_hash TEXT)')
     for (raw,) in db.execute("SELECT body FROM records WHERE kind='payload'"):
         body = json.loads(json.loads(raw)['body']['raw'])
         body = body.get('chunk', body)
         if body.get('id'):
-            db.execute('INSERT OR IGNORE INTO facts VALUES(?)', (body['id'],))
+            db.execute('INSERT OR IGNORE INTO verified_facts VALUES(?)', (body['id'],))
         if {'sourceId', 'targetId'}.issubset(body):
-            db.executemany('INSERT INTO refs VALUES(?)', [(body['sourceId'],), (body['targetId'],)])
+            db.executemany('INSERT INTO verified_refs VALUES(?)', [(body['sourceId'],), (body['targetId'],)])
         if body.get('rawText') and body.get('parentId'):
-            db.execute('INSERT INTO refs VALUES(?)', (body['parentId'],))
+            db.execute('INSERT INTO verified_refs VALUES(?)', (body['parentId'],))
         for key in ('childIds', 'entityIds', 'sectionIds', 'chunkIds'):
-            db.executemany('INSERT INTO refs VALUES(?)', ((value,) for value in body.get(key, [])))
+            db.executemany('INSERT INTO verified_refs VALUES(?)', ((value,) for value in body.get(key, [])))
         if body.get('kind') == 'media_source':
             from .portable_media import IMAGE_PROJECTION
             path = body.get('metadata', {}).get('sourcePath')
@@ -172,7 +177,7 @@ def validate_records(db):
                 text_hash=excluded.text_hash,preferred=excluded.preferred
                 WHERE excluded.preferred>chunks.preferred''',
                 (body['id'], body['contentHash'], sha(text.encode()), int(bool(contextual))))
-    if db.execute('SELECT 1 FROM refs WHERE id NOT IN (SELECT id FROM facts) LIMIT 1').fetchone():
+    if db.execute('SELECT 1 FROM verified_refs WHERE id NOT IN (SELECT id FROM verified_facts) LIMIT 1').fetchone():
         raise PortableSnapshotError('Dangling portable graph/document reference')
     from .checked_context import validate_context
     for identity, raw in db.execute("SELECT id,body FROM records WHERE kind='context'"):
@@ -183,8 +188,8 @@ def validate_records(db):
     from .portable_vectors import decode_record
     for identity, raw in db.execute("SELECT id,body FROM records WHERE kind='vector'"):
         vector_body = json.loads(raw)['body']
-        validate_payload(json.dumps(vector_body).encode())
         vector = decode_record(vector_body)
+        validate_payload_body({key: value for key, value in vector_body.items() if key != 'vector'})
         if identity != vector.embedding_profile_hash + ':' + vector.chunk_id:
             raise PortableSnapshotError('Vector identity mismatch')
         row = db.execute('SELECT content_hash,text_hash FROM chunks WHERE id=?', (vector.chunk_id,)).fetchone()
@@ -197,24 +202,39 @@ def validate_records(db):
                                 expected=vector.created_from_retrieval_text_hash)
 
 
+def validate_plan(db, report):
+    validate_records(db)
+    if 'scope' not in report and db.execute("SELECT 1 FROM records WHERE kind='context' LIMIT 1").fetchone():
+        raise PortableSnapshotError('Checked context requires an explicit projection scope')
+    if 'sourceCoverage' in report:
+        coverage = report['sourceCoverage']
+        source_count, = db.execute("SELECT count(*) FROM records WHERE kind='source'").fetchone()
+        if (not isinstance(coverage, dict) or set(coverage) != {'eligible', 'indexed', 'skipped'}
+                or any(type(value) is not int or value < 0 for value in coverage.values())
+                or coverage['eligible'] != coverage['indexed'] + coverage['skipped']
+                or coverage['skipped'] < 1 or source_count > coverage['indexed']):
+            raise PortableSnapshotError('Invalid portable source coverage')
+    if 'scope' in report:
+        scope = report['scope']
+        count = db.execute("SELECT count(*) FROM records WHERE kind='source'").fetchone()[0]
+        context_count = db.execute("SELECT count(*) FROM records WHERE kind='context'").fetchone()[0]
+        expected = ({'kind': 'checked-context-and-complete-sources', 'policyVersion': 'safe-source-export/2',
+            'exportedSourceCount': count, 'safeContextCount': context_count, 'completeForExportableScope': True}
+            if context_count else {'kind': 'eligible-sources-only', 'policyVersion': 'safe-source-export/1',
+            'exportedSourceCount': count, 'completeForExportableScope': True})
+        if scope != expected:
+            raise PortableSnapshotError('Invalid portable exportable scope')
+
+
 @contextmanager
-def verified_snapshot(knowledge_root, cache_root, *, root_raw=None):
-    with spool(Path(cache_root) / 'portable-work') as db:
+def verified_snapshot(knowledge_root, cache_root, *, root_raw=None, reuse_from=None, reuse_records=False):
+    maximum_total, maximum_files = snapshot_budget()
+    factory = incremental_spool if reuse_records else spool
+    with factory(Path(cache_root) / 'portable-work') as db:
         try:
-            report = read_snapshot(knowledge_root, db, root_raw=root_raw)
-            validate_records(db)
-            if 'scope' not in report and db.execute("SELECT 1 FROM records WHERE kind='context' LIMIT 1").fetchone():
-                raise PortableSnapshotError('Checked context requires an explicit projection scope')
-            if 'scope' in report:
-                scope = report['scope']
-                count = db.execute("SELECT count(*) FROM records WHERE kind='source'").fetchone()[0]
-                context_count = db.execute("SELECT count(*) FROM records WHERE kind='context'").fetchone()[0]
-                expected = ({'kind': 'checked-context-and-complete-sources', 'policyVersion': 'safe-source-export/2',
-                    'exportedSourceCount': count, 'safeContextCount': context_count, 'completeForExportableScope': True}
-                    if context_count else {'kind': 'eligible-sources-only', 'policyVersion': 'safe-source-export/1',
-                    'exportedSourceCount': count, 'completeForExportableScope': True})
-                if scope != expected:
-                    raise PortableSnapshotError('Invalid portable exportable scope')
+            report = read_snapshot(knowledge_root, db, root_raw=root_raw,
+                                   max_total=maximum_total, max_files=maximum_files, reuse_from=reuse_from)
+            validate_plan(db, report)
         except (KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, PortableSnapshotError):
                 raise

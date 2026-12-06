@@ -61,8 +61,9 @@ secret detector and operator review remains necessary.
 
 Cross-corpus ordering uses SQLite spooling; one source result is buffered up to
 64 MiB. Every portable file has a declared 1–16 MiB production cap (default 8).
-Budget limits fail rather than truncate. Private staging and immutable historical
-files accumulate until explicitly reviewed; automatic GC is deliberately absent.
+Budget limits fail rather than truncate. A handled staging failure removes its
+own incomplete output. Reviewable proposals, abrupt-exit leftovers and
+historical Git objects require separate lifetime management.
 
 v1 remains readable without conversion. Strict hydration reports missing/corrupt
 files and actual cold/warm hits; strict=False is an explicit legacy compatibility
@@ -72,3 +73,23 @@ continues to require the existing synchronizer; this feature does not bypass it.
 
 See the operator guide and evidence matrix for measured coverage and unexecuted
 physical deployment/scale gates.
+
+## Browser publication after the migration review
+
+The POST reads a bounded private proposal and queues the reviewed staging and
+snapshot IDs. The worker verifies the staged records exactly once, checks the
+installed immutable byte hashes and reauthorizes before replacing the root.
+The default logical budget is 2048 MiB. Writer, verifier and retained audit use
+the same operator-configured bounds. Browser publication grants have a separate
+default lifetime of 24 hours and preserve their existing action and repository
+scope. Manual grants also bind the reviewed snapshot. See the [operator guide](../../../docs/GIT_PORTABLE_CANONICAL_SYNC.md).
+
+## Reusing verified admissions
+
+A bounded private receipt retains compatibility keys and checked-context
+records. It contains no vector payloads. Normal refresh scans immutable shard
+bytes against the current manifest and avoids recreating the verification
+spool when compatible local records are ready. Explicit restore and missing
+compatible records use full verification. A permissive partial export can
+carry source coverage counts while the existing eligibility filter determines
+which successfully indexed content is shareable.

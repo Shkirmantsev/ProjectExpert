@@ -100,3 +100,63 @@ NTFS locking under load; actual verifier failure category; physical MX550 CUDA a
 Intel Vulkan smoke/performance/firewall isolation; first corporate no-egress PDF.
 A paired app/kit release must be installed; source commits or browser refresh alone
 do not upgrade an old running container. Publication/push/merge remain owner actions.
+
+## Migration stabilization evidence
+
+The resumable production coordinator test chooses Gemma mode with asset-free
+test inference, publishes two good sources with one zero-byte image recorded as
+`invalid_media`, and verifies strict mode rejects the same input. Nonempty
+corrupt media and physical inference remain outside this regression result.
+
+## Migration review follow-up evidence
+
+- The typed-error regression tests distinguish a media HTTP 422 from a server
+  HTTP 503. With one rejection among 32 requests the remaining 31 vectors
+  persist in at most 11 calls. Integration tests exercise both completeness modes.
+- Lifecycle tests swap a published generation during a request and verify its
+  original graph and source views. Additional tests cover MCP task context,
+  entity lookup and version reporting during refresh and strict mutation gating.
+- Checkpoint tests verify direct v1 streaming, preservation of committed WAL
+  frames pinned by a reader, and cleanup. Git tests prove one staging spool and
+  no staging/spool allocation when free-space preflight refuses an export.
+- A local synthetic exact-FTS comparison used 25,000 chunks (~17.8 MB database),
+  one edit and three repeats. Median rebuild time was 0.612 seconds and median
+  seeded update time was 0.579 seconds. This is a local SQLite result, with
+  physical runtime, storage and representative corpus measurements outstanding.
+- The same scale with five repeats measured in-process sparse update at 0.009
+  seconds median and a fresh sparse build at 0.491 seconds median, with matching
+  result scores for the edited text. This excludes embedding, SQL, and disk I/O.
+
+## Incremental storage evidence
+
+- The managed checkpoint tests omit known blocks on the wire, verify file hashes
+  after reconstruction, restore the v1 tar format into a fresh directory, and
+  preserve previous backups on failure. A synthetic one-byte replacement after
+  a stable 4 MiB block transmitted under 256 bytes of block payload, including
+  the changed active snapshot. Tar headers and the generation manifest are
+  additional protocol bytes.
+- The portable v2 fixture staged 17,572 bytes on first export. After one
+  source edit it staged 10,280 bytes, reused 7,265 bytes and retired seven
+  previous objects after root publication. An unchanged export leaves the
+  canonical record cache untouched. The retention policy security regression and
+  the interrupted-root replacement regression still pass.
+- A separate 32 MiB synthetic record cache stayed the same size after a one-row
+  replacement and retained its database modification time on an unchanged
+  selection. It took 0.236 seconds to prepare cold, 0.142 seconds unchanged and
+  0.171 seconds after one record change. These figures describe local Linux
+  fixture runs only.
+- WSL2 physical write-allocation and VHDX compaction, Windows execution, and
+  recovery from native host power loss are separate physical verification.
+
+## Parallel PDF and embedding evidence
+
+- Concurrent group tests verify overlap and shared cancellation. The isolated
+  PDF fixture tests cover resource admission, progress, and interrupted workers.
+- The coordinator test waits for a new vector to commit before the final
+  Markdown parser can finish. Dense insertion begins only after parsing.
+  The serial path yields the same generation and vector count.
+- Mixed adapter tests demonstrate packed text batches across a media request.
+  Semantic tests confirm media starts in the first window, result ordering
+  stays canonical, and final lane coverage and ETA are consistent.
+- Physical Windows CPU/GPU throughput, projector VRAM headroom, output parity,
+  and fallback remain unverified. Default projector placement is unchanged.

@@ -159,18 +159,7 @@ class ProjectVersionMonitorStub(ProjectVersionMonitor):
         return None
 
 
-def read_project_version(repo_root: Path, *, include_portable: bool = True, cache_root: Path | None = None) -> ProjectVersionState:
-    """Read content identity, including edits that leave Git status unchanged.
-
-    The discovery inventory excludes generated files and the runtime cache, so
-    writing an index cannot schedule an endless cycle of refreshes. Canonical
-    knowledge JSON is included separately because it is not a source extension.
-    """
-    from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
-
-    root = Path(repo_root).resolve()
-    from .workspace_sync_contract import WorkspaceSyncFence
-    managed = WorkspaceSyncFence(root).committed()
+def _project_ref(root, managed):
     head, branch = "unversioned", ""
     if managed is not None:
         vcs = managed["vcs"]
@@ -189,8 +178,51 @@ def read_project_version(repo_root: Path, *, include_portable: bool = True, cach
             capture_output=True, text=True, check=False,
         )
         branch = result.stdout.strip() if result.returncode == 0 else "HEAD"
+    return head, branch
+
+
+def read_project_ref(root: Path) -> tuple[str, str]:
+    """Read the repository revision without discovering or hashing sources."""
+    from .workspace_sync_contract import WorkspaceSyncFence
+    root = Path(root).resolve()
+    return _project_ref(root, WorkspaceSyncFence(root).committed())
+
+
+def retrieval_policy_identity(root: Path, cache: Path) -> str:
+    """Fingerprint inputs that can revoke checked evidence while a job runs."""
+    digest = hashlib.sha256()
+    for path in (root / 'project-knowledge/project-context.yaml',
+                 cache / 'security-state/source-reviews.json'):
+        digest.update(path.name.encode() + b'\0')
+        if path.is_symlink():
+            raise ValueError('Linked retrieval policy file')
+        try:
+            with path.open('rb') as stream:
+                digest.update(b'present\0')
+                size = 0
+                for block in iter(lambda: stream.read(65536), b''):
+                    size += len(block)
+                    if size > 16 * 1024 * 1024:
+                        raise ValueError('Oversized retrieval policy file')
+                    digest.update(block)
+        except FileNotFoundError:
+            digest.update(b'missing')
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def read_project_version(repo_root: Path, *, include_portable: bool = True, cache_root: Path | None = None) -> ProjectVersionState:
+    """Read content identity, including edits that leave Git status unchanged."""
+    from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
+    from .workspace_sync_contract import WorkspaceSyncFence
+
+    root = Path(repo_root).resolve()
+    managed = WorkspaceSyncFence(root).committed()
+    head, branch = _project_ref(root, managed)
     inventory = RepositorySourceDiscovery().discover(root)
     hashes = {entry.path: entry.content_hash for entry in inventory.entries}
+    hashes['@retrieval-policy'] = retrieval_policy_identity(
+        root, Path(cache_root) if cache_root else root / '.project-intelligence-cache')
     from pi_platform.core.ingest.source_decoding_policy import AUTOMATIC_DECODING_REVISION
     hashes['@automatic-source-decoding'] = AUTOMATIC_DECODING_REVISION
     if managed is not None:
@@ -250,9 +282,13 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                  poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
                  on_error: Callable[[Exception], None] | None = None,
                  state_reader: Callable[[], ProjectVersionState] | None = None,
-                 cache_root: Path | None = None) -> None:
+                 cache_root: Path | None = None, debounce_seconds: int = 0) -> None:
         if not MIN_POLL_INTERVAL_SECONDS <= poll_interval_seconds <= MAX_POLL_INTERVAL_SECONDS:
             raise ValueError("poll_interval_seconds must be between 2 and 5")
+        if not 0 <= debounce_seconds <= 60:
+            raise ValueError("PI_REFRESH_DEBOUNCE_SECONDS must be between 0 and 60")
+        self.debounce_seconds = debounce_seconds
+        self._pending_edit = None
         self.poll_interval_seconds = poll_interval_seconds
         self.on_change = on_change
         self._on_error = on_error
@@ -287,7 +323,23 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                 if retry_at is None or time.time() < retry_at:
                     return None
             if current == previous and not (self._failure and self._failure.get("candidate") == candidate):
+                self._pending_edit = None
                 return None
+            # Coalesce bursts of edits with a hard upper bound. Initial
+            # startup, ref changes, and explicit Reindex remain immediate.
+            if (self.debounce_seconds and not manual and previous is not None
+                    and (current.head, current.branch) == (previous.head, previous.branch)
+                    and current != previous and not (self._failure and self._failure.get("candidate") == candidate)):
+                now = time.monotonic()
+                baseline, latest, first_seen, last_seen = self._pending_edit or (previous, current, now, now)
+                if baseline != previous:
+                    first_seen = last_seen = now
+                elif current != latest:
+                    last_seen = now
+                if now - min(last_seen, first_seen + self.debounce_seconds) < self.debounce_seconds:
+                    self._pending_edit = (previous, current, first_seen, last_seen)
+                    return None
+            self._pending_edit = None
             head_changed = previous is None or current.head != previous.head or current.branch != previous.branch
             tree_changed = previous is None or current.working_tree_fingerprint != previous.working_tree_fingerprint
             event = HeadChange(

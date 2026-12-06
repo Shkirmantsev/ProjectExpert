@@ -148,3 +148,9 @@ networking denied and current source mounted read-only, including the child-proc
 crash test. Final diff and manifest checks PASS. Fresh Windows execution after
 this lock repair remains owner-push dependent; previous successful Windows peers
 are evidence for the earlier candidate, not a fabricated post-repair result.
+
+The PowerShell 7 fixtures exercise Vulkan process ownership, a recycled PID,
+failed and successful asset replacement, strict failed selection, the absence
+of Compose down during calibration, and restoration of the previous CPU plan.
+They exercise controlled boundaries on Linux. Windows PowerShell 5.1 and
+physical Rancher CUDA/Vulkan qualification remain separate.

@@ -18,6 +18,7 @@ profile's 512 dimensions and re-normalises afterwards.
 from __future__ import annotations
 
 import base64
+import http.client
 import ipaddress
 import json
 import math
@@ -29,6 +30,8 @@ import urllib.parse
 import urllib.request
 
 from pi_platform.ports.retrieval.embedding_model import (
+    EmbeddingEndpointError,
+    EmbeddingInputError,
     EmbeddingModelError,
     EmbeddingModelPort,
     EmbeddingRequest,
@@ -180,14 +183,15 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                     raise ValueError("embedding response exceeds size limit")
                 return json.loads(raw)
         except urllib.error.HTTPError as exc:
-            self._ready = False
-            if exc.code in {400, 413, 422}:
+            if path == "/v1/embeddings" and exc.code in {400, 413, 422}:
                 raise _BatchCapacityError("GGUF runtime rejected embedding batch capacity or input") from exc
-            raise EmbeddingModelError(f"GGUF runtime returned HTTP {exc.code}") from exc
-        except (OSError, ValueError) as exc:
+            self._ready = False
+            error_type = EmbeddingEndpointError if exc.code >= 500 or exc.code == 429 else EmbeddingModelError
+            raise error_type(f"GGUF runtime returned HTTP {exc.code}") from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             # Never include headers, tokens, remote error bodies or query text.
             self._ready = False
-            raise EmbeddingModelError(
+            raise EmbeddingEndpointError(
                 "GGUF runtime unavailable or invalid "
                 f"({type(exc).__name__}); start the selected accelerator deployment"
             ) from exc
@@ -263,20 +267,20 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             if not path_value:
                 continue
             path = Path(path_value)
-            if not path.is_file():
-                raise EmbeddingModelError(
-                    f"{modality} embedding input does not exist"
-                )
-            size = path.stat().st_size
-            if size <= 0:
-                raise EmbeddingModelError(
-                    f"{modality} embedding input is empty"
-                )
-            if size > limit:
-                raise EmbeddingModelError(
-                    f"{modality} embedding input exceeds the {limit // (1024 * 1024)} MiB limit"
-                )
-            payload = base64.b64encode(path.read_bytes()).decode("ascii")
+            try:
+                if not path.is_file():
+                    raise EmbeddingInputError(f"{modality} embedding input is not a regular file")
+                with path.open("rb") as stream:
+                    if os.fstat(stream.fileno()).st_size > limit:
+                        raise EmbeddingInputError(f"{modality} embedding input exceeds the {limit // (1024 * 1024)} MiB limit")
+                    data = stream.read(limit + 1)
+            except OSError as exc:
+                raise EmbeddingInputError(f"{modality} embedding input cannot be read") from exc
+            if len(data) > limit:
+                raise EmbeddingInputError(f"{modality} embedding input exceeds the {limit // (1024 * 1024)} MiB limit")
+            if not data:
+                raise EmbeddingInputError(f"{modality} embedding input is empty")
+            payload = base64.b64encode(data).decode("ascii")
             if attribute == "image_path":
                 mime = mimetypes.guess_type(path.name)[0] or "image/png"
                 return {
@@ -313,57 +317,71 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                     f"the GGUF runtime does not support {modality} input; "
                     f"it advertises {sorted(modalities)}"
                 )
-        output = []
-        batch = []
-        batch_tokens = 0
-        for request in requests:
-            text = request.text
-            if request.role == EmbeddingRole.QUERY:
-                text = TASK_PROMPTS.get(request.task, TASK_PROMPTS[EmbeddingTask.SEARCH]) + text
-            else:
-                text = _format_document_text(text, request.title)
-            # Bytes bound batch packing without a tokenizer round trip for
-            # short inputs. An upper bound cannot prove that an input is too
-            # long: resolve ambiguous cases with the pinned runtime tokenizer.
-            tokens = (self._token_counter(text) if self._token_counter is not None
-                      else len(text.encode("utf-8")) + 2)
-            if self._token_counter is None and tokens > min(self._max_input_tokens, self._max_batch_tokens):
-                result = self._request("/tokenize", {"content": text, "add_special": True})
-                token_ids = result.get("tokens") if isinstance(result, dict) else None
-                if (not isinstance(token_ids, list) or not token_ids
-                    or any(type(token) is not int or token < 0 for token in token_ids)):
-                    raise EmbeddingModelError("invalid runtime token count")
-                tokens = len(token_ids)
-            if type(tokens) is not int or tokens <= 0:
-                raise EmbeddingModelError("invalid prompted token count")
-            if tokens > min(self._max_input_tokens, self._max_batch_tokens):
-                raise EmbeddingModelError("embedding input exceeds token limit; project it into smaller segments")
-            media = self._media_part(request)
-            if media is not None:
-                if batch:
-                    output.extend(self._embed_group(batch))
-                    batch, batch_tokens = [], 0
-                # Media stays on its separately capability-checked singleton
-                # route until pinned-runtime multimodal batching is verified.
-                output.extend(self._embed_group([{"content": [{"type": "text", "text": text}, media]}]))
-                continue
-            if batch and (len(batch) >= self._batch_size or batch_tokens + tokens > self._max_batch_tokens):
-                output.extend(self._embed_group(batch))
-                batch, batch_tokens = [], 0
-            batch.append(text)
-            batch_tokens += tokens
-        if batch:
-            output.extend(self._embed_group(batch))
+        from itertools import zip_longest
+        text_positions, media_positions = [], []
+        for index, request in enumerate(requests):
+            (text_positions if self._modality_of(request) == "text" else media_positions).append(index)
+
+        def text_batches():
+            batch, positions, total_tokens = [], [], 0
+            for index in text_positions:
+                text, tokens = self._prepare_input(requests[index])
+                if batch and (len(batch) >= self._batch_size or total_tokens + tokens > self._max_batch_tokens):
+                    yield positions, batch
+                    batch, positions, total_tokens = [], [], 0
+                batch.append(text)
+                positions.append(index)
+                total_tokens += tokens
+            if batch:
+                yield positions, batch
+
+        output = [None] * len(requests)
+        for text_batch, media_index in zip_longest(text_batches(), media_positions):
+            if text_batch is not None:
+                positions, batch = text_batch
+                for index, vector in zip(positions, self._embed_group(batch), strict=True):
+                    output[index] = vector
+            if media_index is not None:
+                request = requests[media_index]
+                text, _ = self._prepare_input(request)
+                media = self._media_part(request)
+                output[media_index] = self._embed_group([{"content": [{"type": "text", "text": text}, media]}])[0]
         self._ready = True
         return output
+
+    def _prepare_input(self, request):
+        text = request.text
+        if request.role == EmbeddingRole.QUERY:
+            text = TASK_PROMPTS.get(request.task, TASK_PROMPTS[EmbeddingTask.SEARCH]) + text
+        else:
+            text = _format_document_text(text, request.title)
+        # Bytes bound batch packing without a tokenizer round trip for
+        # short inputs. An upper bound cannot prove that an input is too
+        # long: resolve ambiguous cases with the pinned runtime tokenizer.
+        tokens = (self._token_counter(text) if self._token_counter is not None
+                  else len(text.encode("utf-8")) + 2)
+        if self._token_counter is None and tokens > min(self._max_input_tokens, self._max_batch_tokens):
+            result = self._request("/tokenize", {"content": text, "add_special": True})
+            token_ids = result.get("tokens") if isinstance(result, dict) else None
+            if (not isinstance(token_ids, list) or not token_ids
+                or any(type(token) is not int or token < 0 for token in token_ids)):
+                raise EmbeddingEndpointError("invalid runtime token count")
+            tokens = len(token_ids)
+        if type(tokens) is not int or tokens <= 0:
+            raise EmbeddingModelError("invalid prompted token count")
+        if tokens > min(self._max_input_tokens, self._max_batch_tokens):
+            raise EmbeddingInputError("embedding input exceeds token limit; project it into smaller segments")
+        return text, tokens
 
     def _embed_group(self, inputs):
         try:
             result = self._request("/v1/embeddings", {
                 "model": self.runtime_alias, "input": inputs, "encoding_format": "float",
             })
-        except _BatchCapacityError:
+        except _BatchCapacityError as exc:
             if len(inputs) == 1:
+                if isinstance(inputs[0], dict) and isinstance(exc.__cause__, urllib.error.HTTPError):
+                    raise EmbeddingInputError("GGUF runtime rejected the media input") from None
                 raise EmbeddingModelError("embedding input rejected; project it into smaller segments") from None
             middle = len(inputs) // 2
             return self._embed_group(inputs[:middle]) + self._embed_group(inputs[middle:])
@@ -391,7 +409,7 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             output = [by_index[index] for index in range(len(inputs))]
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             self._ready = False
-            raise EmbeddingModelError("Invalid GGUF embedding response") from exc
+            raise EmbeddingEndpointError("Invalid GGUF embedding response") from exc
         self._calls += len(inputs)
         return output
 

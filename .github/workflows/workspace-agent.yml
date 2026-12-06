@@ -1,9 +1,9 @@
 name: Workspace agent
 on:
   push:
-    paths: ['tools/workspace-agent/**', 'distribution/deployment/**', 'Containerfile', 'tests/test_workspace_deployment.py', '.github/workflows/workspace-agent.yml']
+    paths: ['tools/workspace-agent/**', 'distribution/deployment/**', 'Containerfile', 'tests/test_workspace_deployment.py', 'tests/windows_workspace_stop.ps1', 'tests/windows_native_process_ownership.ps1', 'scripts/test_deployment_launchers.ps1', '.github/workflows/workspace-agent.yml']
   pull_request:
-    paths: ['tools/workspace-agent/**', 'distribution/deployment/**', 'Containerfile', 'tests/test_workspace_deployment.py', '.github/workflows/workspace-agent.yml']
+    paths: ['tools/workspace-agent/**', 'distribution/deployment/**', 'Containerfile', 'tests/test_workspace_deployment.py', 'tests/windows_workspace_stop.ps1', 'tests/windows_native_process_ownership.ps1', 'scripts/test_deployment_launchers.ps1', '.github/workflows/workspace-agent.yml']
 jobs:
   portable:
     runs-on: ubuntu-latest
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-      - run: go test ./...
+      - run: go test -race ./...
         working-directory: tools/workspace-agent
       - run: docker build -f Containerfile --target deployment-kit-candidate -t workspace-kit:test .
       - run: docker run --rm --entrypoint sh workspace-kit:test -c 'cd /bundle && sha256sum -c workspace-agent-SHA256SUMS'
@@ -26,7 +26,25 @@ jobs:
         with:
           go-version: '1.27.4'
       - name: Run native Windows host agent tests
-        run: go test ./...
+        run: go test -race ./...
         working-directory: tools/workspace-agent
-      - run: ./scripts/test_deployment_launchers.ps1
+      - name: Test launchers and managed stop in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          ./scripts/test_deployment_launchers.ps1
+          ./tests/windows_workspace_stop.ps1
+      - name: Test launchers and managed stop in PowerShell 7
         shell: pwsh
+        run: |
+          ./scripts/test_deployment_launchers.ps1
+          ./tests/windows_workspace_stop.ps1
+      - name: Stop real native processes across PowerShell versions
+        shell: pwsh
+        run: ./tests/windows_native_process_ownership.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Preserve /repo paths across the Git Bash to native executable boundary
+        shell: bash
+        run: |
+          MSYS_NO_PATHCONV=1 python.exe -c 'import sys; assert sys.argv[1:] == ["/repo", "type=volume,src=example,dst=/repo"], sys.argv' /repo type=volume,src=example,dst=/repo

@@ -1,5 +1,5 @@
 """Generation-coordinated, credential-free derived-runtime checkpoints."""
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
@@ -106,6 +106,13 @@ def _files(root):
     return selected
 
 
+def _file_size(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 class RuntimeCheckpointService:
     """Caller holds the project writer lock for the complete checkpoint.
 
@@ -120,6 +127,16 @@ class RuntimeCheckpointService:
         self.timeout = timeout
 
     def create(self, destination: Path) -> Path:
+        with self._exclusive_checkpoint():
+            return self._create_locked(destination)
+
+    def stream(self, temporary: Path, emit_file, emit_manifest) -> None:
+        """Stream a v1 backup, staging only databases that still need WAL pages."""
+        with self._exclusive_checkpoint():
+            self._create_locked(temporary / 'snapshot', emit_file=emit_file, emit_manifest=emit_manifest)
+
+    @contextmanager
+    def _exclusive_checkpoint(self):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import exclusive_indexer, IndexingStateError
         # Match indexing/restore exclusion, including the first builder that has
         # not created indexing-state.sqlite yet. Callers hold ProjectLock first;
@@ -130,11 +147,11 @@ class RuntimeCheckpointService:
                     raise CheckpointError('Complete interrupted canonical GC before checkpoint export')
                 if (self.cache_root / 'restore-in-progress.json').exists():
                     raise CheckpointError('Interrupted indexing state restore; finish restore before checkpoint export')
-                return self._create_locked(destination)
+                yield
         except IndexingStateError as exc:
             raise CheckpointError(str(exc)) from exc
 
-    def _create_locked(self, destination: Path) -> Path:
+    def _create_locked(self, destination: Path, *, emit_file=None, emit_manifest=None) -> Path:
         from ..sync.version_snapshot import RuntimeSnapshotService
         snapshot = RuntimeSnapshotService(cache_root=self.cache_root).read_snapshot()
         if snapshot is None:
@@ -148,9 +165,13 @@ class RuntimeCheckpointService:
             if not ready.get('consistent') or ready.get('in_progress'):
                 raise CheckpointError('Runtime is not ready for a checkpoint')
         files = _files(self.cache_root)
-        if sum(p.stat().st_size for p in files) > self.max_bytes:
+        def fingerprint(path):
+            info = path.stat()
+            return info.st_size, info.st_mtime_ns
+
+        before = {path: fingerprint(path) for path in files}
+        if sum(size for size, _ in before.values()) > self.max_bytes:
             raise CheckpointError('Checkpoint exceeds byte limit')
-        before = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in files}
         databases = []
         for path in files:
             with path.open('rb') as stream:
@@ -163,49 +184,85 @@ class RuntimeCheckpointService:
             with ExitStack() as stack:
                 # Sorted acquisition and a bounded timeout avoid waiting forever
                 # on a non-cooperating writer. All connections close on failure.
+                sqlite_copies = set(databases)
                 for path in databases:
-                    connection = sqlite3.connect(path, timeout=min(5, self.timeout))
+                    connection = sqlite3.connect(path, timeout=min(1 if emit_file else 5, self.timeout))
                     stack.callback(connection.close)
+                    if emit_file is not None:
+                        # Fold committed WAL pages into the main file where no
+                        # reader pins the WAL. Verify again under the write lock.
+                        connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
                     connection.execute('BEGIN IMMEDIATE')
+                    if emit_file is not None and _file_size(path.with_name(path.name + '-wal')) == 0:
+                        if connection.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                            raise CheckpointError('SQLite checkpoint integrity failure')
+                        sqlite_copies.remove(path)
+                        before[path] = fingerprint(path)
+                copies = sqlite_copies if emit_file is not None else set(files)
+                if copies:
+                    copy_sizes = [before[path][0] + _file_size(path.with_name(path.name + '-wal'))
+                                  for path in copies]
+                    required = (max(copy_sizes) if emit_file is not None else sum(copy_sizes)) + 32 * 1024**2
+                    available = shutil.disk_usage(temporary).free
+                    if available < required:
+                        raise CheckpointError(f'Insufficient disk space for runtime checkpoint: need {required} bytes free, have {available}')
                 records = {}
-                for path in files:
+                total = 0
+
+                def check_deadline():
                     if time.monotonic() - started > self.timeout:
                         raise CheckpointError('Checkpoint deadline exceeded')
+
+                for path in files:
+                    check_deadline()
                     rel = path.relative_to(self.cache_root).as_posix()
-                    output = temporary / rel
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    if path in databases:
-                        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
-                            with closing(sqlite3.connect(output)) as target:
-                                def progress(_status, _left, _total):
-                                    if time.monotonic() - started > self.timeout:
-                                        raise CheckpointError('SQLite backup deadline exceeded')
-                                source.backup(target, pages=256, progress=progress)
-                                target.execute('PRAGMA journal_mode=DELETE')
-                                if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                                    raise CheckpointError('SQLite checkpoint integrity failure')
+                    output = path
+                    if path in copies:
+                        output = temporary / rel
+                        output.parent.mkdir(parents=True, exist_ok=True)
+                        if path in sqlite_copies:
+                            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
+                                with closing(sqlite3.connect(output)) as target:
+                                    source.backup(target, pages=256, progress=lambda *_: check_deadline())
+                                    target.execute('PRAGMA journal_mode=DELETE')
+                                    if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                                        raise CheckpointError('SQLite checkpoint integrity failure')
+                        else:
+                            shutil.copyfile(path, output)
+                    size = output.stat().st_size
+                    total += size
+                    if total > self.max_bytes:
+                        raise CheckpointError('Checkpoint exceeds byte limit')
+                    if emit_file is not None:
+                        checksum = emit_file(rel, output, size, check_deadline)
+                        if path in copies:
+                            output.unlink()
                     else:
-                        shutil.copyfile(path, output)
-                    os.chmod(output, 0o600)
-                    with output.open('r+b') as stream:
-                        os.fsync(stream.fileno())
-                    records[rel] = {'size': output.stat().st_size, 'sha256': digest(output)}
+                        os.chmod(output, 0o600)
+                        with output.open('r+b') as stream:
+                            os.fsync(stream.fileno())
+                        checksum = digest(output)
+                    records[rel] = {'size': size, 'sha256': checksum}
                 after = _files(self.cache_root)
                 if set(after) != set(files) or any(
-                    (p.stat().st_size, p.stat().st_mtime_ns) != before[p]
-                    for p in files if p not in databases
+                    fingerprint(p) != before[p]
+                    for p in files if p not in sqlite_copies
                 ):
                     raise CheckpointError('Runtime files changed during checkpoint')
                 if RuntimeSnapshotService(cache_root=self.cache_root).read_snapshot() != snapshot:
                     raise CheckpointError('Active generation changed during checkpoint')
                 active = snapshot.active
-                atomic_json(temporary / 'checkpoint-manifest.json', {
+                manifest = {
                     'schema_version': SCHEMA_VERSION, 'product_version': product_version(),
                     'created_at': datetime.now(timezone.utc).isoformat(),
                     'generation': active.active_index_generation,
                     'embedding_profile': active.embedding_profile_identity,
                     'files': records,
-                })
+                }
+                if emit_manifest is not None:
+                    emit_manifest(manifest)
+                    return destination
+                atomic_json(temporary / 'checkpoint-manifest.json', manifest)
                 verify_checkpoint(temporary, max_bytes=self.max_bytes)
                 sync_directories(temporary)
                 os.replace(temporary, destination)
@@ -214,9 +271,8 @@ class RuntimeCheckpointService:
                     try: os.fsync(descriptor)
                     finally: os.close(descriptor)
             return destination
-        except Exception:
+        finally:
             shutil.rmtree(temporary, ignore_errors=True)
-            raise
 
 
 def verify_checkpoint(root: Path, *, max_bytes=20 * 1024**3, profile=None):

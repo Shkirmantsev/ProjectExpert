@@ -114,7 +114,7 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         def execute(kind, details):
             if kind == 'knowledge.export':
                 return coordinator.proposal(coordinator.export()['stagingId'])
-            return coordinator.publish(details['stagingId'])
+            return coordinator.publish(details['stagingId'], snapshot_id=details['snapshotId'])
         routes.job_executor = execute
         dispatch = create_dispatcher(routes)
         prefix = '/api/v1/admin/knowledge/'
@@ -139,6 +139,67 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         if os.name != 'nt':
             self.assertEqual(key.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.coordinator().settings()['share_enabled'], True)
+
+    def test_submit_does_not_scan_shards_and_worker_verifies_once(self):
+        from pi_platform.adapters.sync.portable_snapshot_reader import read_snapshot
+
+        self.publish_runtime(self.build())
+        coordinator = self.coordinator()
+        coordinator.save_settings({'share_enabled': True})
+        staged = coordinator.export()
+        request = {key: staged[key] for key in ('stagingId', 'snapshotId')}
+        routes = RetrievalAdminRoutes(target_repo=self.root)
+        routes.knowledge_sync = coordinator
+        path = '/api/v1/admin/knowledge/publish'
+        with patch('pi_platform.adapters.sync.portable_snapshot_reader.read_snapshot',
+                   wraps=read_snapshot) as scans:
+            submission = routes.handle_knowledge('POST', path, request)
+            self.assertEqual(submission.status, 202)
+            self.assertEqual(scans.call_count, 0)
+            details = routes._jobs[submission.body['job_id']]['details']
+            coordinator.publish(details['stagingId'], snapshot_id=details['snapshotId'])
+            self.assertEqual(scans.call_count, 1)
+        self.assertTrue((self.root / 'project-knowledge/manifests/portable-v2.json').is_file())
+
+    def test_worker_rejects_proposal_identity_changed_since_submission(self):
+        from pi_platform.adapters.sync.portable_format import decode, encode
+
+        self.publish_runtime(self.build())
+        coordinator = self.coordinator()
+        coordinator.save_settings({'share_enabled': True})
+        staged = coordinator.export()
+        request = {key: staged[key] for key in ('stagingId', 'snapshotId')}
+        routes = RetrievalAdminRoutes(target_repo=self.root)
+        routes.knowledge_sync = coordinator
+        submission = routes.handle_knowledge('POST', '/api/v1/admin/knowledge/publish', request)
+        self.assertEqual(submission.status, 202)
+        metadata = self.cache() / 'portable-staging' / staged['stagingId'] / 'proposal.json'
+        metadata.write_bytes(encode({**decode(metadata.read_bytes()), 'snapshotId': 'a' * 64}))
+        with self.assertRaisesRegex(ValueError, 'Review the current proposal'):
+            coordinator.publish(request['stagingId'], snapshot_id=request['snapshotId'])
+        self.assertFalse((self.root / 'project-knowledge/manifests/portable-v2.json').exists())
+
+    def test_publication_grant_remains_valid_for_a_750_second_write(self):
+        from pi_platform.adapters.sync.portable_snapshot_exporter import _verify_installed_files
+        from pi_platform.core.sync.trusted_approval import HmacTrustedApprovalBoundary
+
+        self.publish_runtime(self.build())
+        coordinator = self.coordinator()
+        coordinator.save_settings({'share_enabled': True})
+        staged = coordinator.export()
+        now = 1000
+        boundary = HmacTrustedApprovalBoundary(key=b'private-fixture-key', clock=lambda: now)
+
+        def verify_and_advance(*args):
+            nonlocal now
+            _verify_installed_files(*args)
+            now += 750
+
+        with patch.dict(os.environ, {'PI_OPERATOR_APPROVAL_TTL_SECONDS': '86400'}), patch.object(
+                coordinator, '_operator_boundary', return_value=boundary), patch(
+                'pi_platform.adapters.sync.portable_snapshot_exporter._verify_installed_files',
+                side_effect=verify_and_advance):
+            self.assertEqual(coordinator.publish(staged['stagingId'])['state'], 'published')
 
     def wait_job(self, routes, job):
         deadline = time.monotonic() + 10

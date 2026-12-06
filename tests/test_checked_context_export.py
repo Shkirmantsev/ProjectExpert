@@ -52,6 +52,20 @@ class CheckedContextTests(PortableProductionTests):
         self.assertEqual(restored.extra['indexing_report'].embedded_count, 0)
         self.assertTrue(any(public in hit.snippet for hit in restored.multi_stage_retrieval.retrieve(
             RetrievalQuery('shipping reference')).hits))
+        self.publish_runtime(restored, clone)
+        with patch('pi_platform.adapters.sync.portable_snapshot_reader.read_snapshot',
+                   side_effect=AssertionError('Warm refresh rebuilt the portable spool')):
+            warm = self.build(clone)
+            self.assertTrue(any(public in hit.snippet for hit in warm.multi_stage_retrieval.retrieve(
+                RetrievalQuery('shipping reference')).hits))
+            reviews = self.cache(clone) / 'security-state/source-reviews.json'
+            reviews.parent.mkdir(exist_ok=True)
+            from pi_platform.adapters.sync.portable_format import encode, sha
+            reviews.write_bytes(encode({'mixed.md': {'classification': 'confidential',
+                                                     'sourceHash': sha(body.encode())}}))
+            revoked = self.build(clone)
+        self.assertFalse(any(public in hit.snippet for hit in revoked.multi_stage_retrieval.retrieve(
+            RetrievalQuery('shipping reference')).hits))
 
     def test_explicit_local_policy_never_becomes_a_text_projection(self):
         self.publish_runtime(self.build())

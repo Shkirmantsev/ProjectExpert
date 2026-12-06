@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 import os
+import time
 from typing import Callable, Iterable, Mapping, Sequence
 
 from pi_platform.adapters.runtime.sqlite_vector_record_store import (
@@ -44,6 +45,7 @@ from pi_platform.adapters.runtime.usearch_dense_index import (
     compute_source_generation,
 )
 from pi_platform.ports.retrieval.embedding_model import (
+    EmbeddingInputError,
     EmbeddingModelError,
     EmbeddingModelPort,
     EmbeddingRequest,
@@ -71,6 +73,10 @@ __all__ = [
 
 class SemanticIndexServiceError(RuntimeError):
     """Raised when the semantic index service cannot satisfy a request."""
+
+
+class EmbeddingIsolationLimit(SemanticIndexServiceError):
+    """Too many permanent failures to isolate safely in one batch."""
 
 
 class CrossProfileInsertRejected(SemanticIndexServiceError):
@@ -134,6 +140,7 @@ class IndexingReport:
     expected_vector_count: int
     persisted_chunk_ids: tuple[str, ...] = ()
     removed_chunk_ids: tuple[str, ...] = ()
+    rejected_chunk_ids: tuple[str, ...] = ()
 
 
 class CountingEmbeddingModel(EmbeddingModelPort):
@@ -293,6 +300,7 @@ class SemanticIndexService:
             raise ValueError("batch_size must be positive")
         self._batch_size = batch_size
         self._progress_callback = progress_callback
+        self._lane_callback = None
         self._embedding_model = embedding_model
         self._vector_record_store = vector_record_store
         self._dense_index = dense_index
@@ -328,9 +336,98 @@ class SemanticIndexService:
         """Report completed chunks only after durable vectors and dense insertion."""
         self._progress_callback = callback
 
+    def set_lane_progress_callback(self, callback):
+        self._lane_callback = callback
+
     @property
     def embedding_profile_hash(self) -> str:
         return self._embedding_profile_hash
+
+    def _embed_with_isolation(self, requests):
+        budget = 16
+
+        def embed(group):
+            nonlocal budget
+            try:
+                result = self._embedding_model.embed_requests(group)
+            except EmbeddingInputError:
+                if len(group) == 1:
+                    return [None]
+                if budget == 0:
+                    raise EmbeddingIsolationLimit("embedding input isolation budget exhausted") from None
+                budget -= 1
+                middle = len(group) // 2
+                return embed(group[:middle]) + embed(group[middle:])
+            except EmbeddingModelError as exc:
+                raise SemanticIndexServiceError(f"embedding model raised for batch: {exc}") from exc
+            if len(result) != len(group) or any(vector is None for vector in result):
+                raise SemanticIndexServiceError("embedding batch returned an invalid response")
+            return list(result)
+
+        return embed(requests)
+
+    def _embed_records(self, misses, window_size, *, cancellation=None):
+        profile_hash = self._embedding_profile_hash
+        prepared, rejected = [], []
+        # Keep segment ownership explicit while flattening requests; every
+        # segment is validated before its chunk's mean-pool projection.
+        requests = []
+        spans = []
+        for chunk in misses:
+            texts = chunk.embedding_segments or (chunk.retrieval_text,)
+            spans.append((len(requests), len(texts)))
+            requests.extend(EmbeddingRequest(text=text, role=EmbeddingRole.DOCUMENT,
+                task=EmbeddingTask.SEARCH, image_path=chunk.image_path) for text in texts)
+        vectors = []
+        for offset in range(0, len(requests), window_size):
+            if cancellation is not None and cancellation.is_cancelled():
+                return [], [], []
+            vectors.extend(self._embed_with_isolation(requests[offset:offset + window_size]))
+        records = []
+        for chunk, (offset, count) in zip(misses, spans):
+            chunk_vectors = vectors[offset:offset + count]
+            if any(vector is None for vector in chunk_vectors):
+                rejected.append(chunk.chunk_id)
+                continue
+            parts = [self._validate_vector(vector, chunk.chunk_id) for vector in chunk_vectors]
+            vector = parts[0]
+            if count > 1:
+                vector = [sum(values) / count for values in zip(*parts)]
+                norm = sum(value * value for value in vector) ** 0.5
+                if not math.isfinite(norm) or norm == 0:
+                    raise SemanticIndexServiceError("PDF projection returned a non-finite or zero vector")
+                vector = [value / norm for value in vector]
+            vector = self._validate_vector(vector, chunk.chunk_id)
+            records.append(VectorRecord(
+                chunk_id=chunk.chunk_id, content_hash=chunk.content_hash,
+                embedding_profile_hash=profile_hash,
+                model_revision=self._embedding_profile.model_revision,
+                dimension=len(vector), normalization=self._embedding_profile.normalization,
+                vector_payload=encode_vector_payload(vector, dtype="f"),
+                created_from_retrieval_text_hash=chunk.retrieval_text_hash,
+            ))
+            prepared.append((chunk, vector))
+        # Validate the complete response before persisting anything in this
+        # batch. No transaction is open during model/HTTP work.
+        put_many = getattr(self._vector_record_store, "put_many", None)
+        if put_many is not None:
+            put_many(records)
+        else:
+            for record in records:
+                self._vector_record_store.put(record)
+        return records, prepared, rejected
+
+    def warm_document_vectors(self, chunks, *, cancellation=None):
+        """Persist exact document vectors without mutating dense artifacts."""
+        if cancellation is not None and cancellation.is_cancelled():
+            return 0
+        if any(chunk.image_path for chunk in chunks):
+            raise ValueError("Warmup requires finalized text projections")
+        profile = self._embedding_profile_hash
+        cached = self._vector_record_store.get_many([chunk.chunk_id for chunk in chunks], profile)
+        misses = [chunk for chunk in chunks if self.compatible_cached_vector(chunk, cached.get(chunk.chunk_id)) is None]
+        records, _, _ = self._embed_records(misses, self._batch_size, cancellation=cancellation)
+        return len(records)
 
     def embed_active_chunks(
         self,
@@ -371,6 +468,7 @@ class SemanticIndexService:
         reused: list[str] = []
         embedded: list[str] = []
         skipped: list[str] = []
+        rejected: list[str] = []
         retrieval_text_hashes: list[str] = []
         active_chunk_ids: list[str] = []
         seen_chunk_ids: set[str] = set()
@@ -392,8 +490,27 @@ class SemanticIndexService:
         window_size = self._batch_size
         if window_size > 1:
             window_size = max(window_size, getattr(self._embedding_model, 'document_work_window', 0))
+        # Spread media across source windows while keeping the canonical
+        # activation order and a full text lane inside each request window.
+        text_chunks = [chunk for chunk in unique_chunks if not chunk.image_path]
+        media_chunks = [chunk for chunk in unique_chunks if chunk.image_path]
+        ordered = unique_chunks
+        if text_chunks and media_chunks:
+            ordered = []
+            text_before = media_before = 0
+            total = len(unique_chunks)
+            for stop in range(window_size, total + window_size, window_size):
+                stop = min(stop, total)
+                media_after = (stop * len(media_chunks) + total - 1) // total
+                text_after = stop - media_after
+                ordered.extend(text_chunks[text_before:text_after])
+                ordered.extend(media_chunks[media_before:media_after])
+                text_before, media_before = text_after, media_after
+        lane_total = {"text": len(text_chunks), "media": len(media_chunks)}
+        lane_done = {"text": 0, "media": 0}
+        started = last_report = time.monotonic()
         for start in range(0, len(unique_chunks), window_size):
-            batch = unique_chunks[start:start + window_size]
+            batch = ordered[start:start + window_size]
             lookup = getattr(self._vector_record_store, "get_many", None)
             if lookup is not None:
                 cached = lookup([chunk.chunk_id for chunk in batch], profile_hash)
@@ -415,54 +532,9 @@ class SemanticIndexService:
                 from pi_platform.core.sync.restore_contract import RestoreRequiresReindex
                 raise RestoreRequiresReindex('Compatible vectors are missing; reindex required',
                                             report={'missingVectorChunksAtLeast': len(misses)})
-            # Keep segment ownership explicit while flattening requests; every
-            # segment is validated before its chunk's mean-pool projection.
-            requests = []
-            spans = []
-            for chunk in misses:
-                texts = chunk.embedding_segments or (chunk.retrieval_text,)
-                spans.append((len(requests), len(texts)))
-                requests.extend(EmbeddingRequest(text=text, role=EmbeddingRole.DOCUMENT,
-                    task=EmbeddingTask.SEARCH, image_path=chunk.image_path) for text in texts)
-            vectors = []
-            try:
-                for offset in range(0, len(requests), window_size):
-                    group = requests[offset:offset + window_size]
-                    result = self._embedding_model.embed_requests(group)
-                    if len(result) != len(group):
-                        raise SemanticIndexServiceError("embedding batch returned incompatible cardinality")
-                    vectors.extend(result)
-            except EmbeddingModelError as exc:
-                raise SemanticIndexServiceError(f"embedding model raised for batch: {exc}") from exc
-            records = []
-            for chunk, (offset, count) in zip(misses, spans):
-                parts = [self._validate_vector(vector, chunk.chunk_id)
-                         for vector in vectors[offset:offset + count]]
-                vector = parts[0]
-                if count > 1:
-                    vector = [sum(values) / count for values in zip(*parts)]
-                    norm = sum(value * value for value in vector) ** 0.5
-                    if not math.isfinite(norm) or norm == 0:
-                        raise SemanticIndexServiceError("PDF projection returned a non-finite or zero vector")
-                    vector = [value / norm for value in vector]
-                vector = self._validate_vector(vector, chunk.chunk_id)
-                records.append(VectorRecord(
-                    chunk_id=chunk.chunk_id, content_hash=chunk.content_hash,
-                    embedding_profile_hash=profile_hash,
-                    model_revision=self._embedding_profile.model_revision,
-                    dimension=len(vector), normalization=self._embedding_profile.normalization,
-                    vector_payload=encode_vector_payload(vector, dtype="f"),
-                    created_from_retrieval_text_hash=chunk.retrieval_text_hash,
-                ))
-                ready.append((chunk, vector))
-            # Validate the complete response before persisting anything in this
-            # batch. No transaction is open during model/HTTP work.
-            put_many = getattr(self._vector_record_store, "put_many", None)
-            if put_many is not None:
-                put_many(records)
-            else:
-                for record in records:
-                    self._vector_record_store.put(record)
+            records, computed, failures = self._embed_records(misses, window_size)
+            ready.extend(computed)
+            rejected.extend(failures)
             if self._dense_index.embedding_profile_hash != profile_hash:
                 raise CrossProfileInsertRejected(target_profile=self._dense_index.embedding_profile_hash,
                                                  source_profile=profile_hash)
@@ -476,9 +548,42 @@ class SemanticIndexService:
                         self._dense_index.index_chunk(chunk.chunk_id, vector, dict(chunk.metadata))
             except ANNIndexError as exc:
                 raise SemanticIndexServiceError("dense index rejected an embedding batch") from exc
-            embedded.extend(chunk.chunk_id for chunk in misses)
+            embedded.extend(record.chunk_id for record in records)
             if self._progress_callback is not None:
                 self._progress_callback(start + len(batch), len(unique_chunks))
+
+            if self._lane_callback is not None and media_chunks:
+                for chunk in batch:
+                    lane_done["media" if chunk.image_path else "text"] += 1
+                now = time.monotonic()
+                if now - last_report >= 1 or start + len(batch) == len(unique_chunks):
+                    elapsed = max(now - started, 0.001)
+                    rates = {label: count / elapsed for label, count in lane_done.items()}
+                    self._lane_callback({
+                        "text_completed": lane_done["text"], "text_total": lane_total["text"],
+                        "media_completed": lane_done["media"], "media_total": lane_total["media"],
+                        "text_chunks_per_s": round(rates["text"], 2),
+                        "image_chunks_per_s": round(rates["media"], 2),
+                        "image_eta_seconds": round((lane_total["media"] - lane_done["media"]) / rates["media"])
+                        if rates["media"] else None,
+                    })
+                    last_report = now
+
+        if rejected:
+            rejected_ids = set(rejected)
+            # Repository chunks carry their source identity. Exclude the whole
+            # source so exact, graph and portable publication can use the same
+            # selection. Its good vectors remain reusable on a later refresh.
+            rejected_sources = {chunk.metadata.get("sourcePath") for chunk in unique_chunks
+                                if chunk.chunk_id in rejected_ids and chunk.metadata.get("sourcePath")}
+            retained = []
+            for chunk in unique_chunks:
+                if chunk.chunk_id in rejected_ids or chunk.metadata.get("sourcePath") in rejected_sources:
+                    self._dense_index.delete_chunk(chunk.chunk_id)
+                else:
+                    retained.append(chunk)
+            active_chunk_ids = [chunk.chunk_id for chunk in retained]
+            retrieval_text_hashes = [chunk.retrieval_text_hash for chunk in retained]
 
         # Compute the deterministic generation identifier. The
         # generation includes every chunk id and retrieval text
@@ -509,10 +614,11 @@ class SemanticIndexService:
         return IndexingReport(
             reused_count=len(reused),
             embedded_count=len(embedded),
-            skipped_count=len(skipped),
+            skipped_count=len(skipped) + len(rejected),
             source_generation=new_generation,
             expected_vector_count=len(active_chunk_ids),
             persisted_chunk_ids=tuple(active_chunk_ids),
+            rejected_chunk_ids=tuple(rejected),
             removed_chunk_ids=(),
         )
 

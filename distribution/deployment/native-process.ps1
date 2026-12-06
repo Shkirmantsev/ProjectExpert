@@ -46,27 +46,77 @@ function Invoke-PinnedNativeProbe {
     return [pscustomobject]$result
 }
 
-function Stop-OwnedNativeRuntime([string]$Cache) {
-    $pidFile = Join-Path $Cache 'runtime.pid'
-    if (-not (Test-Path -LiteralPath $pidFile)) { return }
-    $runtimePid = [int](Get-Content -LiteralPath $pidFile)
-    $process = Get-Process -Id $runtimePid -ErrorAction SilentlyContinue
-    if ($process) {
-        $prefix = [IO.Path]::GetFullPath($Cache) + [IO.Path]::DirectorySeparatorChar
-        if (-not $process.Path -or -not $process.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or $process.Name -ne 'llama-server') {
-            throw 'Saved PID belongs to another process; nothing was stopped.'
-        }
-        $identityFile = Join-Path $Cache 'runtime-identity.json'
-        if (Test-Path -LiteralPath $identityFile) {
-            $identity = Get-Content -LiteralPath $identityFile -Raw | ConvertFrom-Json
-            if ($identity.pid -ne $process.Id -or $identity.executable -ne $process.Path -or
-                $identity.startedUtc -ne $process.StartTime.ToUniversalTime().ToString('o')) {
-                throw 'Native process identity changed; nothing was stopped.'
-            }
-        }
-        Stop-Process -Id $runtimePid
+function Write-NativeRuntimeJson([string]$Path, $Value) {
+    $directory = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    $temporary = Join-Path $directory ([IO.Path]::GetRandomFileName())
+    try {
+        $json = $Value | ConvertTo-Json -Depth 8
+        [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $Path) }
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
     }
-    Remove-Item -LiteralPath $pidFile
+}
+
+function Get-OwnedNativeRuntime([string]$Cache) {
+    $pidFile = Join-Path $Cache 'runtime.pid'
+    $identityFile = Join-Path $Cache 'runtime-identity.json'
+    $identity = $null
+    if (Test-Path -LiteralPath $identityFile -PathType Leaf) {
+        $identity = Get-Content -LiteralPath $identityFile -Raw | ConvertFrom-Json
+    }
+    if (Test-Path -LiteralPath $pidFile) {
+        $runtimePid = [int](Get-Content -LiteralPath $pidFile -Raw)
+    } elseif ($identity) {
+        $runtimePid = [int]$identity.pid
+    } else { return }
+    if ($runtimePid -le 0) { throw 'native_identity_invalid: saved PID must be positive' }
+    $process = Get-Process -Id $runtimePid -ErrorAction SilentlyContinue
+    if (-not $process -or $process.Name -ne 'llama-server') { return }
+    if ($process -is [Diagnostics.Process]) { $null = $process.Handle }
+    if (-not $process.Path -or -not $identity) {
+        throw 'native_identity_unavailable: cannot verify process ownership'
+    }
+    if ($identity.pid -ne $runtimePid -or -not $identity.executable) {
+        throw 'native_identity_invalid: ownership evidence does not match the saved PID'
+    }
+    $path = [IO.Path]::GetFullPath($process.Path)
+    if (-not $path.Equals([IO.Path]::GetFullPath($identity.executable), [StringComparison]::OrdinalIgnoreCase)) { return }
+    $roots = @($Cache)
+    if ($env:LOCALAPPDATA -and [IO.Path]::IsPathRooted($env:LOCALAPPDATA)) {
+        $roots += @((Join-Path $env:LOCALAPPDATA 'ProjectExpert/a'), (Join-Path $env:LOCALAPPDATA 'ProjectExpert/c'))
+    }
+    $allowed = $false
+    foreach ($root in $roots) {
+        $prefix = [IO.Path]::GetFullPath($root).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $allowed = $true; break }
+    }
+    if (-not $allowed) { throw 'native_identity_unavailable: executable is outside the kit runtime roots' }
+    $fileTime = $identity.PSObject.Properties['startedFileTime']
+    if ($fileTime -and $fileTime.Value) {
+        $started = [long]$fileTime.Value
+    } else {
+        $utc = $identity.PSObject.Properties['startedUtc']
+        if (-not $utc -or -not $utc.Value) { throw 'native_identity_invalid: missing process creation time' }
+        $stamp = $utc.Value
+        if ($stamp -isnot [DateTime]) {
+            $stamp = [DateTime]::Parse([string]$stamp, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind)
+        }
+        $started = $stamp.ToFileTimeUtc()
+    }
+    if ($started -eq $process.StartTime.ToFileTimeUtc()) { return $process }
+}
+
+function Stop-OwnedNativeRuntime([string]$Cache) {
+    $process = Get-OwnedNativeRuntime $Cache
+    if ($process) { Stop-Process -InputObject $process -ErrorAction Stop }
+    foreach ($name in @('runtime.pid','runtime-identity.json')) {
+        $path = Join-Path $Cache $name
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
 }
 function Get-PrivateWindowsBridgeAddresses {
     if (-not (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue)) { return }

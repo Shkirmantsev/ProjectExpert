@@ -13,6 +13,13 @@ from pi_platform.ports import ApprovalRequest
 DEFAULTS = {'share_enabled': False, 'post_reindex_export': False, 'include_vectors': False}
 
 
+def _publication_ttl():
+    value = int(os.environ.get('PI_OPERATOR_APPROVAL_TTL_SECONDS', '86400'))
+    if not 1 <= value <= 86400:
+        raise ValueError('PI_OPERATOR_APPROVAL_TTL_SECONDS must be within 1 through 86400')
+    return value
+
+
 class KnowledgeSyncCoordinator:
     def __init__(self, target, cache_root, *, index=None, authenticated_operator=False, local_operator=False):
         self.target = Path(target).resolve()
@@ -45,7 +52,7 @@ class KnowledgeSyncCoordinator:
         if value['post_reindex_export']:
             boundary = self._operator_boundary()
             # An explicit, expiring repository grant; stored only in private cache.
-            grant = boundary.issue(ApprovalRequest(action='materialise', repo_root=str(self.target)), ttl_seconds=3600)
+            grant = boundary.issue(ApprovalRequest(action='materialise', repo_root=str(self.target)), ttl_seconds=_publication_ttl())
             self._private_write(self.cache / 'security-state' / 'auto-export-grant', grant.encode())
         self._private_write(self.settings_path, encode(value))
         return value
@@ -87,8 +94,8 @@ class KnowledgeSyncCoordinator:
             include_vectors=settings['include_vectors'])
         return {k: v for k, v in result.items() if k in {
             'stagingId', 'snapshotId', 'sources', 'excludedSourceCount', 'excludedReasonCounts',
-            'completeForExportableScope', 'completeForLocalIndex', 'totalBytes', 'fileCount',
-            'vectors', 'changedPaths', 'state', 'cleanupRequired', 'message', 'safeContextCount'}}
+            'completeForExportableScope', 'completeForLocalIndex', 'sourceCoverage', 'totalBytes', 'fileCount',
+            'vectors', 'changedPaths', 'stagedBytes', 'reusedBytes', 'state', 'cleanupRequired', 'message', 'safeContextCount'}}
 
     def review_source(self, path, classification):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import exclusive_indexer
@@ -116,30 +123,48 @@ class KnowledgeSyncCoordinator:
         self._private_write(storage, encode(value))
         return {'state': 'source-review-saved', 'classification': classification}
 
-    def proposal(self, staging_id):
+    def proposal_metadata(self, staging_id, *, snapshot_id=None):
+        """Read the bounded operator preview without reading the staged shards."""
         if not isinstance(staging_id, str) or not re.fullmatch('[a-f0-9]{32}', staging_id):
             raise ValueError('Invalid proposal identifier')
-        path = self.cache / 'portable-staging' / staging_id
-        value = decode(read_bounded(confined(path, 'proposal.json')))
-        # Deliberately whitelist operator-safe counts; no source inventory/version.
-        result = {k: value[k] for k in ('stagingId', 'snapshotId', 'sources', 'excludedSourceCount',
-            'excludedReasonCounts', 'completeForExportableScope', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount') if k in value}
-        from pi_platform.adapters.sync.portable_snapshot_reader import verified_snapshot
+        manifest = confined(self.cache, f'portable-staging/{staging_id}/proposal.json')
+        value = decode(read_bounded(manifest, 64 * 1024))
+        if (not isinstance(value, dict) or value.get('stagingId') != staging_id
+                or not isinstance(value.get('snapshotId'), str)
+                or not re.fullmatch('[a-f0-9]{64}', value['snapshotId'])
+                or (snapshot_id is not None and value['snapshotId'] != snapshot_id)):
+            raise ValueError('Review the current proposal before publishing')
+        return {k: value[k] for k in ('stagingId', 'snapshotId', 'sources', 'excludedSourceCount',
+            'excludedReasonCounts', 'completeForExportableScope', 'sourceCoverage', 'totalBytes', 'fileCount', 'vectors', 'safeContextCount',
+            'reuseInstalled', 'stagedBytes', 'reusedBytes') if k in value}
+
+    def proposal(self, staging_id):
+        result = self.proposal_metadata(staging_id)
+        from pi_platform.adapters.sync.portable_format import read_snapshot, snapshot_budget
         from pi_platform.adapters.sync.portable_snapshot_exporter import changed_paths
-        with verified_snapshot(path / 'knowledge', self.cache) as (_, report):
-            result['changedPaths'] = changed_paths(path / 'knowledge', self.target / 'project-knowledge', report['paths'])
+        knowledge = self.cache / 'portable-staging' / staging_id / 'knowledge'
+        current = self.target / 'project-knowledge'
+        reuse_installed = result.pop('reuseInstalled', False) is True
+        max_total, max_files = snapshot_budget()
+        report = read_snapshot(knowledge, None, max_total=max_total, max_files=max_files,
+                               reuse_from=current if reuse_installed else None)
+        if report['snapshotId'] != result['snapshotId']:
+            raise ValueError('Review the current proposal before publishing')
+        result['changedPaths'] = changed_paths(knowledge, current, report['paths'], reuse_installed=reuse_installed)
         return result
 
-    def publish(self, staging_id):
+    def publish(self, staging_id, *, snapshot_id=None):
         if not self.settings()['share_enabled']:
             raise ValueError('Safe knowledge sharing is disabled')
-        proposal = self.proposal(staging_id)
+        proposal = self.proposal_metadata(staging_id, snapshot_id=snapshot_id)
         boundary = self._operator_boundary()
         token = boundary.issue(ApprovalRequest(action='materialise', repo_root=str(self.target),
-            change_ids=(proposal['snapshotId'],)))
+            change_ids=(proposal['snapshotId'],)), ttl_seconds=_publication_ttl())
         published = MaterialiseService(boundary=boundary).publish_active_index(self.target, cache_root=self.cache,
             staging_id=staging_id, approval_token=token)
-        return {**proposal, 'state': 'published', 'changedPaths': published['changedPaths']}
+        proposal.pop('reuseInstalled', None)
+        return {**proposal, 'state': 'published', 'changedPaths': published['changedPaths'],
+                'removedPaths': published['removedPaths'], 'cleanupPending': published['cleanupPending']}
 
     def restore(self):
         from pi_platform.core.orchestration.repository_indexing import RestoreRequiresReindex

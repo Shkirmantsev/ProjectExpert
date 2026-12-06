@@ -1,0 +1,48 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Fixed DocumentEmbeddingWarmup lock-held-across-await and cancellation propagation"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-06T19:38:23+00:00",
+    "id": "migration-pdf-overlap",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-06T19:55:01+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Keep resource bounds and deterministic publication"
+    ],
+    "goal": "Implement verified PDF, embedding overlap and media scheduling improvements",
+    "openspec_change": "repair-production-ingestion",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "170 focused ingestion/PDF/embedding/portable/lifecycle tests passed",
+      "harness manifest-check (1697 files), wiki-validate (138 docs), openspec-check (99 items) passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

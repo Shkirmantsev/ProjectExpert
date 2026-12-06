@@ -28,7 +28,9 @@ The standalone indexer defaults to `PI_INDEX_REQUIRE_COMPLETE=1`. The kit's
 Make targets pass `0` by default through `ALLOW_SKIPPED_SOURCES=1`, allowing
 local results with `source_failures` and `source_coverage`. Set
 `ALLOW_SKIPPED_SOURCES=0` for a strict Make launch. The source stage records
-`complete_with_skips` and Git export requires zero skips.
+`complete_with_skips`. Permissive mode allows export of successful, eligible
+sources and records coverage in the manifest. Strict mode requires complete
+source coverage.
 
 The public `index_repository()` signature and existing `runtime.extra` fields
 are preserved. The runtime remains unpublished until the existing caller
@@ -86,9 +88,10 @@ capacity. A shared token pool bounds concurrent source tasks. Memory admission
 uses host/cgroup remaining memory and conservative source estimates; unknown or
 oversized sources run alone. These estimates do not enforce a hard RSS ceiling.
 Default stateless adapters use bounded threads; Java remains in crash-isolated
-subprocesses. PDF/Docling is serial by default. With `PI_INDEX_PARALLEL=1` and
-`PI_PDF_WORKERS>1`, spawned source workers construct their own SQLite/Docling
-objects after thread limits are set. `PI_PDF_THREADS` and memory estimates bound
+subprocesses. With `PI_INDEX_PARALLEL=1`, resumable PDF/Docling uses one
+isolated subprocess by default and can overlap with regular parsing. Set
+`PI_PDF_WORKERS` to admit additional PDF workers on larger hosts. Workers
+create their own SQLite/Docling objects after thread limits are set. `PI_PDF_THREADS` and memory estimates bound
 admission. Workers return checksummed bounded source spools; only the coordinator
 commits complete canonical results. Actual model RSS and OS acceptance remain
 release gates. No fixed parse-speed improvement is claimed.
@@ -165,10 +168,28 @@ Release remains blocked on actual packaged SQLite safety verification, real
 pinned llama batching/tokenizer and Docling offline smoke, complete licensed OCI
 assets, physical CPU/CUDA/Vulkan comparisons, Windows PowerShell 5.1/7 with both
 Rancher and Docker Desktop, OS power-loss/disk-full/corruption testing and the
-large-corpus benchmark. The accepted readiness gate also still refuses stale
-cross-version serving during refresh/failure: old artifacts remain intact but
-automatic last-good UI serving requires an explicit version-safe contract change.
-These are material differences from the attachment's complete production target.
+large-corpus benchmark.
+
+During refresh, semantic search, task context, and the UI source and graph views
+may serve a pinned previous generation when HEAD, branch, and retrieval policy
+still match. Responses label the serving generation. Write operations and stale
+requests for an explicit version remain gated. See the
+[follow-up design](../openspec/changes/repair-production-ingestion/design.md#migration-review-follow-up)
+for rejected-input isolation and bounded disk work.
+
+A warm Git export stages changed portable v2 objects and reuses unchanged record
+bodies in a private SQLite cache. It still scans and validates the selected
+corpus. Managed runtime backups transmit only missing host blocks after the
+initial incremental checkpoint. The receiver verifies the complete generation
+before pruning older data and can still restore v1 checkpoints.
+
+In parallel mode, the isolated PDF pool can run alongside regular source
+parsers even when configured for one PDF worker. Managed GGUF text vectors
+from regular sources and finalized text-only PDF projections can be persisted
+during parsing for chunks without portable vector candidates in the active profile.
+The resulting candidate is published only after the full selection is
+validated. Mixed image/text jobs expose separate progress and keep text batches
+packed. The projector stays on CPU until physical accelerator acceptance.
 
 ## Reproducible fixture check
 

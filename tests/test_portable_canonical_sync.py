@@ -86,7 +86,7 @@ class PortableProductionTests(unittest.TestCase):
         git(self.base, 'clone', str(self.root), str(clone))
         return clone
 
-    def test_partial_local_index_embeds_good_sources_but_cannot_be_exported(self):
+    def test_partial_local_index_exports_only_successful_sources_when_enabled(self):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
         from pi_platform.core.ingest.failures import CandidateIndexingError
 
@@ -106,6 +106,14 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(sources['state'], 'complete_with_skips')
         with self.assertRaisesRegex(PortableSnapshotError, 'skipped sources'):
             self.stage()
+        with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+            staged = self.stage(vectors=True)
+            self.assertFalse(staged['completeForLocalIndex'])
+            self.assertEqual(staged['sourceCoverage'], {'eligible': 3, 'indexed': 2, 'skipped': 1})
+            self.assertTrue(self.publish(staged)['published'])
+        with verified_snapshot(self.root / 'project-knowledge', self.cache()) as (db, report):
+            self.assertEqual(report['sourceCoverage'], staged['sourceCoverage'])
+            self.assertIsNone(db.execute("SELECT id FROM records WHERE kind='source' AND id='repo:legacy.sql'").fetchone())
 
         legacy.write_text("select 'Grüße';", encoding='utf-8')
         repaired = self.build()
@@ -312,6 +320,35 @@ class PortableProductionTests(unittest.TestCase):
             pass
         self.publish(proposal)
 
+    def test_published_root_survives_locked_obsolete_shard_and_cleanup_retries(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        current = self.root / 'project-knowledge'
+        (self.root / 'billing.md').write_text('# Billing\nSupport authorization review')
+        self.publish_runtime(self.build())
+        proposal = self.stage(vectors=True)
+        from pi_platform.adapters.sync.portable_snapshot_exporter import _retired_paths
+        knowledge = self.cache() / 'portable-staging' / proposal['stagingId'] / 'knowledge'
+        pending = read_snapshot(knowledge, None, reuse_from=current)
+        candidates = _retired_paths(current, self.cache(), set(pending['paths']))
+        locked = current / next(iter(sorted(candidates)))
+        unlink = Path.unlink
+
+        def obstruct_one(path, *args, **kwargs):
+            if path == locked:
+                raise PermissionError('fixture file locked')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', obstruct_one):
+            first = self.publish(proposal)
+        self.assertTrue(first['cleanupPending'])
+        self.assertTrue(locked.is_file())
+        with verified_snapshot(current, self.cache()) as (_, report):
+            self.assertEqual(report['snapshotId'], proposal['snapshotId'])
+        second = self.publish(proposal)
+        self.assertFalse(second['cleanupPending'])
+        self.assertFalse(locked.exists())
+
     def test_cli_verify_export_publish_and_status(self):
         from pi_platform.cli.main import main
         import contextlib
@@ -369,6 +406,78 @@ class PortableProductionTests(unittest.TestCase):
         self.assertEqual(warm.extra['portable_import']['reusedLocalSources'], 2)
         self.assertEqual(warm.extra['portable_import']['importedVectors'], 0)
 
+    def test_export_staging_validates_without_spooling_its_own_output_again(self):
+        self.publish_runtime(self.build())
+        from pi_platform.adapters.sync.portable_format import incremental_spool
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.incremental_spool', wraps=incremental_spool) as stage_spool, \
+                patch('pi_platform.adapters.sync.portable_snapshot_reader.spool',
+                      side_effect=AssertionError('staged bytes were re-spooled')):
+            proposal = self.stage(vectors=True)
+        self.assertEqual(stage_spool.call_count, 1)
+        self.assertTrue(proposal['snapshotId'])
+
+    def test_changed_export_stages_only_new_shards_and_reuses_portable_records(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        current = self.root / 'project-knowledge'
+        existing = {path.relative_to(current).as_posix() for path in current.rglob('*.jsonl')}
+        self.assertTrue(existing)
+        (self.root / 'billing.md').write_text('# Billing\nAn updated billing procedure.')
+        self.publish_runtime(self.build())
+        proposal = self.stage(vectors=True)
+        staged = self.cache() / 'portable-staging' / proposal['stagingId'] / 'knowledge'
+        staged_objects = {path.relative_to(staged).as_posix() for path in staged.rglob('*.jsonl')}
+        self.assertTrue(staged_objects)
+        self.assertFalse(staged_objects & existing, 'unchanged payload shards were copied into staging')
+        from pi_platform.adapters.orchestration.knowledge_sync import KnowledgeSyncCoordinator
+        preview = KnowledgeSyncCoordinator(self.root, self.cache()).proposal(proposal['stagingId'])
+        self.assertEqual(preview['stagedBytes'], proposal['stagedBytes'])
+        self.assertGreater(preview['reusedBytes'], 0)
+        published = self.publish(proposal)
+        self.assertTrue(published['published'])
+        self.assertTrue(published['removedPaths'])
+        self.assertFalse(any((current / path).exists() for path in published['removedPaths']))
+        with verified_snapshot(current, self.cache()) as (_, report):
+            self.assertEqual(report['snapshotId'], proposal['snapshotId'])
+
+    def test_unchanged_export_keeps_cached_bodies_and_stages_only_root(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        cache_file = self.cache() / 'portable-work' / 'export-records.sqlite'
+        modified = cache_file.stat().st_mtime_ns
+        proposal = self.stage(vectors=True)
+        self.assertEqual(proposal['changedPaths'], [])
+        self.assertEqual(cache_file.stat().st_mtime_ns, modified, 'unchanged record bodies were rewritten')
+        self.assertLess(proposal['stagedBytes'], proposal['totalBytes'])
+
+    def test_export_space_preflight_leaves_no_spool_or_stage(self):
+        self.publish_runtime(self.build())
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.shutil.disk_usage',
+                   return_value=shutil._ntuple_diskusage(1024, 1024, 0)):
+            with self.assertRaisesRegex(PortableSnapshotError, 'Insufficient disk space for Git export'):
+                self.stage(vectors=True)
+        cache = self.root / '.project-intelligence-cache'
+        self.assertFalse(list((cache / 'portable-staging').glob('*')))
+        self.assertFalse(list((cache / 'portable-work').glob('*')))
+
+    def test_verified_portable_receipt_avoids_spooling_and_detects_corrupt_shard(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        self.publish_runtime(self.build())
+        from pi_platform.adapters.sync.portable_snapshot_reader import read_snapshot
+        with patch('pi_platform.adapters.sync.portable_snapshot_reader.read_snapshot',
+                   wraps=read_snapshot) as scan:
+            (self.root / 'shipping.md').write_text('# Shipping\nAn updated dispatch process\n')
+            refreshed = self.build()
+            self.assertEqual(scan.call_count, 0)
+            self.assertEqual(refreshed.extra['portable_import']['importedSources'], 0)
+            self.assertEqual(refreshed.extra['indexing_report'].embedded_count, 1)
+            shard = next((self.root / 'project-knowledge/objects').rglob('*.jsonl'))
+            shard.write_bytes(shard.read_bytes() + b'corrupt')
+            rejected = self.build()
+            self.assertEqual(rejected.extra['portable_import']['state'], 'rejected-snapshot')
+            self.assertEqual(scan.call_count, 0)
+
     def test_production_source_parser_admits_parallel_workers(self):
         import threading
         from pi_platform.adapters.markdown.markdown_adapter import MarkdownAdapter
@@ -386,6 +495,28 @@ class PortableProductionTests(unittest.TestCase):
             runtime = self.build()
         self.assertEqual(len(threads), 2)
         self.assertEqual(runtime.extra['source_parse_misses'], 2)
+
+    def test_failed_stage_removes_only_its_unreviewable_proposal(self):
+        self.publish_runtime(self.build())
+        ready = self.stage()
+        staging = self.cache() / 'portable-staging'
+        with patch('pi_platform.adapters.sync.portable_snapshot_exporter.write_snapshot',
+                   side_effect=PortableSnapshotError('injected storage budget failure')):
+            with self.assertRaisesRegex(PortableSnapshotError, 'injected storage budget failure'):
+                self.stage()
+        self.assertEqual({path.name for path in staging.iterdir()}, {ready['stagingId']})
+        self.assertTrue(self.publish(ready)['published'])
+
+    def test_verifier_applies_operator_total_budget(self):
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        with patch.dict(os.environ, {'PI_PORTABLE_MAX_TOTAL_MIB': '0'}):
+            with self.assertRaisesRegex(PortableSnapshotError, 'storage budget'):
+                with verified_snapshot(self.root / 'project-knowledge', self.cache()):
+                    self.fail('out-of-bounds budget accepted')
+        with patch.dict(os.environ, {'PI_PORTABLE_MAX_TOTAL_MIB': '3072'}):
+            with verified_snapshot(self.root / 'project-knowledge', self.cache()) as (_, report):
+                self.assertGreater(report['totalBytes'], 0)
 
     def test_signed_retry_repairs_corrupt_shard_and_verifies_success(self):
         self.publish_runtime(self.build())
@@ -529,6 +660,25 @@ class PortableProductionTests(unittest.TestCase):
 
 
 class PortableFormatTests(unittest.TestCase):
+    def test_spool_reaps_only_owned_abandoned_temporary_directories(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run([sys.executable, '-c', (
+                'import os,sys; from pi_platform.adapters.sync.portable_format import spool; '
+                'job=spool(sys.argv[1]); job.__enter__(); os._exit(0)'
+            ), temp], check=True)
+            abandoned, = root.glob('portable-*')
+            legacy = root / 'portable-legacy'
+            legacy.mkdir()
+            with spool(root):
+                self.assertFalse(abandoned.exists())
+                self.assertTrue(legacy.is_dir())
+                live, = (path for path in root.glob('portable-*') if path != legacy)
+                with spool(root):
+                    self.assertTrue(live.is_dir())
+
     def test_segmented_pages_size_bounds_hashes_and_determinism(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

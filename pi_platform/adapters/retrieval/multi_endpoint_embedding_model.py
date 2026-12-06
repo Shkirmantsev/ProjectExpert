@@ -15,7 +15,7 @@ import time
 from typing import Callable, Mapping, Sequence
 
 from pi_platform.ports.retrieval.embedding_model import (
-    EmbeddingModelError, EmbeddingModelPort, EmbeddingRequest, EmbeddingRole,
+    EmbeddingEndpointError, EmbeddingInputError, EmbeddingModelError, EmbeddingModelPort, EmbeddingRequest, EmbeddingRole,
 )
 
 
@@ -139,16 +139,18 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries):
                 future=pool.submit(_vectors,endpoints[index],group,profile)
                 inflight[future]=(index,offset,group,attempts)
             if not inflight:
-                raise EmbeddingModelError('no compatible healthy endpoint remains for pending embeddings')
+                raise EmbeddingEndpointError('no compatible healthy endpoint remains for pending embeddings')
             done,_=wait(inflight,return_when=FIRST_COMPLETED)
             for future in done:
                 index,offset,group,attempts=inflight.pop(future)
                 try:
                     vectors=future.result()
+                except EmbeddingInputError:
+                    raise
                 except Exception as exc:
                     healthy.discard(index)
                     if attempts >= max_retries:
-                        raise EmbeddingModelError('embedding endpoint retry budget exhausted') from exc
+                        raise EmbeddingEndpointError('embedding endpoint retry budget exhausted') from exc
                     pending.appendleft((offset,group,attempts+1))
                 else:
                     output[offset:offset+len(group)]=vectors

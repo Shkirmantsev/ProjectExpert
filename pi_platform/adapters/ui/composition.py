@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -603,59 +604,134 @@ def is_open_webui_enabled(
     return registry.resolve(OPEN_WEBUI_FLAG, context=context) is FeatureFlagState.ENABLED
 
 
+@dataclass(frozen=True)
+class PublishedHandle:
+    runtime: Any
+    version: Any
+    policy: str | None
+    epoch: int | None
+    graph: Any
+    sources: Any
+
+
 class PublishedRetrieval:
-    """One atomic runtime pointer shared by UI, orchestration and MCP."""
-    def __init__(self, readiness, *, indexing_state_path=None):
+    """One atomic generation shared by retrieval, graph, sources and version reads."""
+    def __init__(self, readiness, *, indexing_state_path=None, repo_root=None):
         self.readiness = readiness
         self.indexing_state_path = indexing_state_path
-        self.runtime = None
+        self.repo_root = Path(repo_root).resolve() if repo_root is not None else None
+        self.handle: PublishedHandle | None = None
+
+    @property
+    def runtime(self):
+        handle = self.handle
+        return handle.runtime if handle else None
+
+    @property
+    def version(self):
+        handle = self.handle
+        return handle.version if handle else None
+
+    @runtime.setter
+    def runtime(self, runtime):
+        if runtime is None:
+            self.handle = None
+        else:
+            self.publish(runtime)
+
+    def publish(self, runtime, *, version=None, policy=None, epoch=None):
+        from pi_platform.adapters.ui.projections import PublishedSourceCatalog
+        self.handle = PublishedHandle(runtime, version, policy, epoch,
+                                      getattr(runtime, 'graph_expansion', None), PublishedSourceCatalog(runtime))
+
+    def _policy_compatible(self, version, policy, epoch):
+        if version is None:
+            return True  # Non-production callers still use the strict readiness gate.
+        if self.repo_root is None or self.indexing_state_path is None:
+            return False
+        from pi_platform.core.sync.version_monitor import retrieval_policy_identity
+        try:
+            return (self.readiness.configuration_epoch == epoch
+                    and retrieval_policy_identity(self.repo_root, self.indexing_state_path.parent) == policy)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def _same_checkout(self, version):
+        if self.repo_root is None or version is None:
+            return False
+        from pi_platform.core.sync.version_monitor import read_project_ref
+        try:
+            return read_project_ref(self.repo_root) == (version.head, version.branch)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def _check(self, handle, readiness, *, requested_version, stale):
+        from pi_platform.ports import RuntimeNotReadyError
+        if handle is None:
+            raise RuntimeNotReadyError(replace(readiness, consistent=False,
+                                               reason=readiness.reason or "No retrieval generation published"))
+        if (not self._policy_compatible(handle.version, handle.policy, handle.epoch)
+                or stale and (requested_version is not None or not self._same_checkout(handle.version))):
+            raise RuntimeNotReadyError(replace(readiness, consistent=False,
+                                               reason="Published retrieval scope is no longer current"))
+
+    def pin(self, *, requested_version=None):
+        handle = self.handle
+        readiness = self.readiness.snapshot()
+        stale = not readiness.consistent
+        self._check(handle, readiness, requested_version=requested_version, stale=stale)
+        return handle, stale
+
+    def serving_version(self, handle, stale, *, requested_version=None):
+        readiness = self.readiness.snapshot()
+        stale = stale or not readiness.consistent or handle is not self.handle
+        self._check(handle, readiness, requested_version=requested_version, stale=stale)
+        version = handle.version
+        if version is not None:
+            return {
+                'generation': version.active_index_generation,
+                'head': version.head, 'branch': version.branch,
+                'working_tree_fingerprint': version.working_tree_fingerprint, 'stale': stale,
+            }
+        return None
 
     def retrieve(self, query):
-        from pi_platform.core.sync.readiness import assert_ready
-        assert_ready(self.readiness)
-        runtime = self.runtime
-        if runtime is None:
-            from pi_platform.ports import RuntimeNotReadyError
-            from dataclasses import replace
-            raise RuntimeNotReadyError(replace(self.readiness.snapshot(), consistent=False, reason="No retrieval generation published"))
-        result = runtime.multi_stage_retrieval.retrieve(query)
-        assert_ready(self.readiness)
-        if runtime is not self.runtime:
-            from pi_platform.ports import RuntimeNotReadyError
-            from dataclasses import replace
-            raise RuntimeNotReadyError(replace(self.readiness.snapshot(), consistent=False, reason="Retrieval generation changed during request"))
-        return result
+        handle, stale = self.pin(requested_version=query.projectVersion)
+        result = handle.runtime.multi_stage_retrieval.retrieve(query)
+        serving = self.serving_version(handle, stale, requested_version=query.projectVersion)
+        return replace(result, serving_version=serving) if serving is not None else result
 
-    def stats(self):
+    def stats(self, *, handle=None):
+        handle = handle or self.handle
+        runtime, version = (handle.runtime, handle.version) if handle else (None, None)
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
         progress = indexing_progress(self.indexing_state_path) if self.indexing_state_path else {}
-        if self.runtime is None:
+        if runtime is None:
             return {'indexing_progress': progress} if progress else {}
         from pi_platform.adapters.ui.execution_status import embedding_execution_status
         from pi_platform.adapters.orchestration.managed_runtime import observed_execution
-        saved = self.runtime.extra.get("managed_execution")
-        return {"indexing_progress": progress, "execution": observed_execution(saved) if saved else embedding_execution_status(self.runtime.embedding_model),
-                **self.runtime.multi_stage_retrieval.stats(), **self.runtime.stage_report(),
-                "source_failures": list(self.runtime.extra.get("source_failures", ())),
-                "source_coverage": self.runtime.extra.get("source_coverage", {}),
-                "indexed_wiki_pages": self.runtime.extra.get("indexed_wiki_pages", 0),
-                "index_engine": self.runtime.extra.get("index_engine", "unknown"),
-                "portable_import": self.runtime.extra.get("portable_import", {}),
-                "portable_export": self.runtime.extra.get("portable_export", {"state": "off"}),
-                "source_parse_hits": self.runtime.extra.get("source_parse_hits", 0),
-                "source_parse_misses": self.runtime.extra.get("source_parse_misses", 0),
-                "active_chunks": len(self.runtime.extra.get("chunk_ids", ())),
-                "active_sources": self.runtime.extra.get("source_coverage", {}).get("indexed",
-                    len(getattr(self.runtime.extra.get("source_inventory"), "entries", ()))),
-                "embedding_model_version": self.runtime.embedding_model.profile().model_revision,
-                "resolved_configuration": self.runtime.extra.get("resolved_configuration", {})}
+        saved = runtime.extra.get("managed_execution")
+        return {"indexing_progress": progress,
+                "serving_generation": version.active_index_generation if version else None,
+                "target_index_job": progress.get("job_id"), "execution": observed_execution(saved) if saved else embedding_execution_status(runtime.embedding_model),
+                **runtime.multi_stage_retrieval.stats(), **runtime.stage_report(),
+                "source_failures": list(runtime.extra.get("source_failures", ())),
+                "source_coverage": runtime.extra.get("source_coverage", {}),
+                "indexed_wiki_pages": runtime.extra.get("indexed_wiki_pages", 0),
+                "index_engine": runtime.extra.get("index_engine", "unknown"),
+                "portable_import": runtime.extra.get("portable_import", {}),
+                "portable_export": runtime.extra.get("portable_export", {"state": "off"}),
+                "source_parse_hits": runtime.extra.get("source_parse_hits", 0),
+                "source_parse_misses": runtime.extra.get("source_parse_misses", 0),
+                "active_chunks": len(runtime.extra.get("chunk_ids", ())),
+                "active_sources": runtime.extra.get("source_coverage", {}).get("indexed",
+                    len(getattr(runtime.extra.get("source_inventory"), "entries", ()))),
+                "embedding_model_version": runtime.embedding_model.profile().model_revision,
+                "resolved_configuration": runtime.extra.get("resolved_configuration", {})}
 
 
-def publish_runtime(service, runtime):
-    service._retrieval.runtime = runtime
-    service._graph = runtime.graph_expansion
-    from pi_platform.adapters.ui.projections import PublishedSourceCatalog
-    service._sources = PublishedSourceCatalog(runtime)
+def publish_runtime(service, runtime, *, version=None, policy=None, epoch=None):
+    service._retrieval.publish(runtime, version=version, policy=policy, epoch=epoch)
 
 
 def build_ui_service(
@@ -697,7 +773,7 @@ def build_ui_service(
     )
     from pi_platform.adapters.ui.projections import build_read_projections
     projections = build_read_projections(repo_root=repo_root, cache_root=cache_root, git=git)
-    retrieval = PublishedRetrieval(readiness, indexing_state_path=cache_root / 'indexing-state.sqlite')
+    retrieval = PublishedRetrieval(readiness, indexing_state_path=cache_root / 'indexing-state.sqlite', repo_root=repo_root)
     from pi_platform.adapters.orchestration.chat_connection import ChatConnection
     chat_connection = ChatConnection(cache_root)
     orchestrator = RetrievalOnlyOrchestrator(retrieval, chat_connection)

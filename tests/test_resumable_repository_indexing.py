@@ -11,7 +11,7 @@ from unittest.mock import patch
 from pi_platform.core.control.retrieval_settings import RetrievalSettings
 from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
 from pi_platform.core.orchestration.repository_indexing import index_repository
-from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
+from pi_platform.adapters.runtime.sqlite_ingestion_cache import candidate_publication, indexing_progress
 from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
 
 
@@ -33,6 +33,67 @@ class ResumableRepositoryTests(unittest.TestCase):
         return index_repository(target=self.root, cache_root=self.cache,
             inventory=inventory or RepositorySourceDiscovery().discover(self.root),
             previous_inventory=None, settings=RetrievalSettings())
+
+    def test_pdf_and_regular_parsing_overlap_and_share_cancellation(self):
+        from threading import Barrier
+        from types import SimpleNamespace
+        from pi_platform.core.orchestration import repository_indexing as indexing
+
+        barrier = Barrier(2)
+        regular_report = SimpleNamespace(error_category='internal_error')
+        pdf_report = SimpleNamespace(error_category=None)
+        regular_tokens = []
+
+        def regular(token):
+            regular_tokens.append(token)
+            barrier.wait(timeout=5)
+            return (regular_report,)
+
+        def pdf(token):
+            barrier.wait(timeout=5)
+            self.assertIs(token, regular_tokens[0])
+            self.assertTrue(token.event.wait(timeout=5))
+            return (pdf_report,)
+
+        self.assertEqual(indexing._parse_source_groups(regular, pdf), ((regular_report,), (pdf_report,)))
+
+    def test_document_embeddings_are_durable_before_the_last_parser_finishes(self):
+        from threading import Event
+        from pi_platform.adapters.markdown.markdown_adapter import MarkdownAdapter
+        from pi_platform.core.orchestration import repository_indexing as indexing
+        embedding_started = Event()
+        build = indexing.build_production_retrieval_runtime
+        parse = MarkdownAdapter.parse
+
+        def fake_runtime(**options):
+            runtime = build(**{**options, 'startup_profile': 'minimal', 'embedding_alias': 'hashing'})
+            prewarm = runtime.semantic_index_service.warm_document_vectors
+
+            def observe(chunks, **options):
+                self.assertEqual(runtime.dense_index.stats()['vectors'], 0)
+                count = prewarm(chunks, **options)
+                self.assertGreater(count, 0)
+                embedding_started.set()
+                return count
+
+            runtime.semantic_index_service.warm_document_vectors = observe
+            return runtime
+
+        def gated_parse(adapter, source, context):
+            if source.id == 'repo:billing.md':
+                self.assertTrue(embedding_started.wait(timeout=5))
+            return parse(adapter, source, context)
+
+        with patch.dict(os.environ, {'PI_STARTUP_PROFILE': 'production', 'PI_EMBEDDING_MODEL': 'gemma', 'PI_DENSE_INDEX': 'usearch'}), \
+                patch.object(indexing, 'build_production_retrieval_runtime', side_effect=fake_runtime), \
+                patch.object(MarkdownAdapter, 'parse', gated_parse), \
+                patch('pi_platform.adapters.runtime.host_resources.parse_worker_budget', return_value=2):
+            candidate = self.build()
+        self.assertGreater(candidate.extra['prewarmed_vectors'], 0)
+        serial = self.build()
+        self.assertEqual(candidate.extra['source_generation'], serial.extra['source_generation'])
+        self.assertEqual(candidate.extra['indexing_report'].expected_vector_count,
+                         serial.extra['indexing_report'].expected_vector_count)
 
     def test_fresh_fallback_defaults_build_resumable_without_flags(self):
         for key in ('PI_INDEX_ENGINE', 'PI_INDEX_PARALLEL', 'PI_EMBED_BATCHING'):
@@ -103,6 +164,96 @@ class ResumableRepositoryTests(unittest.TestCase):
         self.assertFalse(previous & set(new.extra['chunk_ids']))
         self.assertFalse(new.multi_stage_retrieval.retrieve(RetrievalQuery('parcel')).hits)
 
+    def test_empty_image_is_a_terminal_source_skip(self):
+        from pi_platform.core.ingest.failures import CandidateIndexingError
+        from pi_platform.core.orchestration import repository_indexing
+
+        (self.root / 'empty.png').touch()
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            self.assertEqual(options['embedding_alias'], 'gemma')
+            return build_runtime(**{**options, 'embedding_alias': 'hashing'})
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime',
+                side_effect=build_without_model_assets):
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+                candidate = self.build()
+                with candidate_publication(self.cache, candidate):
+                    pass
+            self.assertEqual(candidate.extra['source_coverage'], {'eligible': 3, 'indexed': 2, 'skipped': 1})
+            self.assertEqual(candidate.extra['source_failures'][0]['category'], 'invalid_media')
+            self.assertNotIn('empty.png', {hit.metadata.sourcePath
+                                          for hit in candidate.extra['chunk_catalog'].values()})
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '1'}):
+                with self.assertRaises(CandidateIndexingError) as failure:
+                    self.build()
+            self.assertEqual(failure.exception.categories, {'invalid_media': 1})
+
+    def test_corrupt_image_is_skipped_before_it_reaches_the_embedding_batch(self):
+        from PIL import Image
+        from pi_platform.core.orchestration import repository_indexing
+
+        broken = self.root / 'corrupt.png'
+        broken.write_bytes(b'\x89PNG\r\n\x1a\ntruncated image')
+        Image.new('RGB', (1, 1), 'green').save(self.root / 'valid.png')
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            return build_runtime(**{**options, 'embedding_alias': 'hashing'})
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma', 'PI_INDEX_REQUIRE_COMPLETE': '0'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime', side_effect=build_without_model_assets):
+            index = self.build()
+            self.assertEqual(index.extra['source_coverage'], {'eligible': 4, 'indexed': 3, 'skipped': 1})
+            self.assertEqual(index.extra['source_failures'][0]['category'], 'invalid_media')
+            self.assertIn('valid.png', {hit.metadata.sourcePath for hit in index.extra['chunk_catalog'].values()})
+            Image.new('RGB', (1, 1), 'red').save(broken)
+            repaired = self.build()
+            self.assertEqual(repaired.extra['source_coverage']['skipped'], 0)
+            self.assertEqual(repaired.extra['indexing_report'].embedded_count, 1)
+
+    def test_runtime_media_rejection_updates_all_candidate_search_channels(self):
+        from PIL import Image
+        from pi_platform.core.ingest.failures import CandidateIndexingError
+        from pi_platform.core.orchestration import repository_indexing
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingInputError
+        from pi_platform.ports.retrieval.multi_stage_retrieval import RetrievalQuery
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import candidate_publication
+
+        Image.new('RGB', (1, 1), 'green').save(self.root / 'good.png')
+        Image.new('RGB', (1, 1), 'red').save(self.root / 'bad.png')
+        build_runtime = repository_indexing.build_production_retrieval_runtime
+
+        def build_without_model_assets(**options):
+            runtime = build_runtime(**{**options, 'embedding_alias': 'hashing'})
+            original = runtime.embedding_model.embed_requests
+
+            def embed(requests):
+                if any(request.image_path and Path(request.image_path).name == 'bad.png' for request in requests):
+                    raise EmbeddingInputError('runtime rejected media')
+                return original(requests)
+
+            runtime.embedding_model.embed_requests = embed
+            return runtime
+
+        with patch.dict(os.environ, {'PI_EMBEDDING_MODEL': 'gemma'}), patch.object(
+                repository_indexing, 'build_production_retrieval_runtime', side_effect=build_without_model_assets):
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '1'}):
+                with self.assertRaises(CandidateIndexingError) as failure:
+                    self.build()
+                self.assertEqual(failure.exception.categories, {'invalid_media': 1})
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+                candidate = self.build()
+                with candidate_publication(self.cache, candidate):
+                    pass
+            self.assertEqual(candidate.extra['source_coverage'], {'eligible': 4, 'indexed': 3, 'skipped': 1})
+            self.assertFalse(candidate.exact_lookup.query('bad', top_k=10))
+            self.assertTrue(candidate.exact_lookup.query('good', top_k=10))
+            results = candidate.multi_stage_retrieval.retrieve(RetrievalQuery(text='bad'))
+            self.assertNotIn('bad.png', {hit.metadata.sourcePath for hit in results.hits})
+
     def test_unsupported_image_blocks_complete_candidate(self):
         (self.root / 'photo.png').write_bytes(b'pixels')
         with self.assertRaisesRegex(RuntimeError, 'Incomplete ingestion'):
@@ -167,6 +318,17 @@ class ResumableRepositoryTests(unittest.TestCase):
         status = PublishedRetrieval(None, indexing_state_path=self.cache / 'indexing-state.sqlite').stats()
         self.assertEqual(status['indexing_progress']['state'], 'ready')
         self.assertIn('sources', {s['stage'] for s in status['indexing_progress']['stages']})
+
+    def test_validate_image_rejects_oversized_image_before_embedding(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from pi_platform.adapters.sync.portable_media import validate_image
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / 'tiny.png'
+            Image.new('RGB', (4, 4), color='white').save(img)
+            self.assertTrue(validate_image(img))
+            with patch('pi_platform.adapters.retrieval.llama_cpp_embedding_model.MAX_IMAGE_BYTES', 10):
+                self.assertFalse(validate_image(img))
 
 
 if __name__ == '__main__':

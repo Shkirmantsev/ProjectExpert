@@ -122,7 +122,7 @@ For deeper library research and examples, see
 |---|---|---|
 | **Browse the Wiki, sources and graph** | Inspect evidence or navigate from a known entity ID. | **Find pages** searches saved curated Markdown by keyword. **List indexed sources** shows inventory entries, and **Show connections** expands a known entity. |
 | **Restore or share via Git** | Reuse a snapshot in the current checkout or share reviewed knowledge. | **Restore from Git** reuses compatible data. If it reports missing work, use **Update local index**. To share manually, enable export and save preferences, then use **Preview Git export → Write reviewed Git files**. Export writes a manifest at `project-knowledge/manifests/portable-v2.json` and its referenced metadata and object files. Commit and push are separate Git actions. |
-| **Sharing preferences** | Adjust how you share snapshots. | **Export after index updates** writes eligible data automatically while the one-hour approval is valid. Save the preferences again to renew approval. **Include embeddings** adds eligible vectors for faster restoration. The default generated-file size cap is 8 MiB. |
+| **Sharing preferences** | Adjust how you share snapshots. | **Export after index updates** writes eligible data automatically while the publication approval is valid (24 hours by default). Save the preferences again to renew approval. **Include embeddings** adds eligible vectors for faster restoration. The default generated-file size cap is 8 MiB. The deployment can configure a larger total snapshot budget without increasing that per-file default. |
 | **Diagnostics and project version** | Investigate slow or failed indexing, or check which checkout is searchable. | See indexing progress, Git version, and knowledge freshness. Failed files can also be inspected with `platform-index-failures`. |
 | **Embedding device and PDF processing** | Change how the local index is built. | **Embedding device** is selectable when the app controls the runtime. For host-managed CUDA/Vulkan, the launcher selects the device. **Include PDFs in the index** enables Docling. **Apply and update index** saves the settings and starts a refresh. |
 | **Text encoding overrides** | Correct a file when automatic decoding cannot identify its encoding. Windows-1251 and Windows-1252 are tried automatically. | Add a rule with a project-relative pattern and the original encoding. **Preview decoding** reports counts of matching, decoded, and failed files without saving. **Save rules** stores the rules locally. **Update local index** then applies them. Original files are preserved. |
@@ -165,9 +165,29 @@ alternatives and Windows commands.
 
 Make startup allows isolated file errors by default. Successfully indexed sources
 remain available to local search and MCP. **Local index** and `/api/v1/indexing-status` show
-indexed and skipped counts. Model, configuration, and integrity failures still
-block publication. Git export requires zero skips. See
+indexed and skipped counts. Empty and malformed images are listed as invalid
+media before embedding. A specific input rejected by the embedding runtime is
+also isolated. Model-server, configuration, and integrity failures still
+block candidate publication. In permissive mode, safe Git export can include
+the successfully indexed sources and records the skipped count. See
 [source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md).
+
+During an update, browser search, source lists, graph reads, and MCP search and
+task context can use the last published index of the same checkout while the
+retrieval policy remains compatible. Responses identify the serving generation
+and whether an update is in progress. Automatic refreshes coalesce rapid edits.
+Explicit reindexing starts immediately.
+
+With parallel indexing enabled, the isolated PDF worker and regular parsers
+can run together within the CPU budget. Managed GGUF can start creating text
+vectors while sources are still being read. Mixed jobs report image progress
+separately.
+
+For managed workspaces, scheduled runtime backups keep one verified copy by
+default and run at most once per 24 hours when the published generation changes.
+Runtime backups reuse verified content blocks on the host. Stable runtime files
+are read directly without an in-volume copy, and only missing blocks are sent. See the [deployment guide](distribution/deployment/README.md#managed-workspace-opt-in)
+for retention, destination, and explicit backup commands.
 
 Press `Ctrl+C` to leave the live log view. Stopping keeps your downloaded model
 cache. Without Make, run `bash .project-intelligence-deploy/compose.sh down` on
@@ -235,6 +255,7 @@ same name in your shell for a single run:
 | `PI_GPU_DEVICE` | auto-detected | Pins one device, for example `Vulkan1`. It is honoured only when the runtime actually reports that device. |
 | `PI_DOCLING_ENABLED` | `1` | PDF, table and OCR parsing. Set it to `0` to skip that work. |
 | `PI_INDEX_REQUIRE_COMPLETE` | `1` for direct launches | Direct scripts and Compose use this setting. Make uses `ALLOW_SKIPPED_SOURCES`, which defaults to `1`. |
+| `PI_REFRESH_DEBOUNCE_SECONDS` | `5` | Quiet window for automatic refresh. Set to `0` for immediate processing or set up to `60` seconds. |
 | `PI_UI_TOKEN` | unset | Optional bearer passed into the service container. Absent or empty grants administrator access on any bound interface. |
 | `PI_IMAGE` | published production image | Pins the application image. Change it only when you upgrade deliberately. |
 

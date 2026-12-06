@@ -82,6 +82,19 @@ class PdfProcessTests(unittest.TestCase):
         self.assertTrue(all(r.cache_hit_count > 0 for r in reused))
         self.assertEqual(list(self.cache.iter_records()), records)
 
+    def test_committed_pdf_is_available_to_streaming_consumer(self):
+        seen = []
+
+        def observe(report):
+            self.assertTrue(report.ok)
+            self.assertTrue(self.cache.source_payloads(report.source_id))
+            seen.append(report.source_id)
+            if len(seen) == 1:
+                self.assertIsNone(self.cache.source_record(self.sources[-1].id))
+
+        reports = self.run_workers(workers=1, on_report=observe)
+        self.assertEqual(seen, [report.source_id for report in reports])
+
     def test_crashed_source_has_page_checkpoint_but_no_complete_source_output(self):
         Path(self.sources[0].uri).write_text('crash')
         reports = self.run_workers()

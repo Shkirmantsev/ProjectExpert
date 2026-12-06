@@ -87,6 +87,7 @@ class QueryResult:
     answer: Optional[str] = None
     explanations: Sequence[str] = ()
     budget_used: int = 0
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class RetrieveResult:
     conflicts: Sequence[Any] = ()
     uncertainties: Sequence[Any] = ()
     budget_used: int = 0
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -112,12 +114,14 @@ class SourceRecord:
 @dataclass(frozen=True)
 class SourcesResult:
     sources: Sequence[SourceRecord] = ()
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)
 class GraphResult:
     nodes: Sequence[Any] = ()
     edges: Sequence[Any] = ()
+    serving_version: Optional[dict] = None
 
 
 @dataclass(frozen=True)

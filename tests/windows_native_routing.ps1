@@ -61,7 +61,9 @@ function Invoke-PinnedNativeProbe {
     return [pscustomobject]@{ok=$true;exit_code=0;stdout="Available devices:`n  ${device}: fixture GPU (8192 MiB, 4096 MiB free)";stderr='';reason='completed'}
 }
 function ConvertTo-NativeArgument([string]$Value) { return '"'+$Value+'"' }
-function Stop-OwnedNativeRuntime { throw 'A healthy process should not be stopped by this fixture' }
+function Get-OwnedNativeRuntime { }
+function Stop-OwnedNativeRuntime { }
+function Write-NativeRuntimeJson($Path,$Value) { $Value | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path }
 '@ | Set-Content (Join-Path $temporary 'native-process.ps1')
     @'
 function Assert-NativeAssetDirectory { }

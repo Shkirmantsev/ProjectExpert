@@ -38,6 +38,50 @@ try {
         if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
     }
     Copy-Item (Join-Path $repo 'distribution/deployment/*') $temp
+    # Exercise process identity independently of real hardware or host processes.
+    . (Join-Path $temp 'native-process.ps1')
+    $savedAppData = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $temp 'fixture-profile'
+    $nativeCache = Join-Path $temp 'fixture-accelerator'
+    New-Item -ItemType Directory -Path $nativeCache | Out-Null
+    $nativePath = Join-Path $env:LOCALAPPDATA 'ProjectExpert/a/123/windows/vulkan/llama-server.exe'
+    $started = [DateTime]::SpecifyKind([DateTime]::new(2026, 12, 4), [DateTimeKind]::Utc)
+    $global:fixtureProcess = [pscustomobject]@{Id=58123;Name='llama-server';Path=$nativePath;StartTime=$started}
+    function global:Get-Process($Id) { return $global:fixtureProcess }
+    function global:Stop-Process($InputObject) { $global:stoppedNative = $InputObject.Id }
+    try {
+        $pidFile = Join-Path $nativeCache 'runtime.pid'
+        $identityFile = Join-Path $nativeCache 'runtime-identity.json'
+        '58123' | Set-Content -LiteralPath $pidFile
+        @{pid=58123;executable=$nativePath;startedUtc=$started.ToString('o')} |
+            ConvertTo-Json | Set-Content -LiteralPath $identityFile
+        Stop-OwnedNativeRuntime $nativeCache
+        if ($global:stoppedNative -ne 58123 -or (Test-Path $pidFile) -or (Test-Path $identityFile)) {
+            throw 'Legacy owned Vulkan process did not stop and clean up its identity'
+        }
+        $global:stoppedNative = $null
+        '58123' | Set-Content -LiteralPath $pidFile
+        @{pid=58123;executable=$nativePath;startedFileTime=[string]$started.ToFileTimeUtc()} |
+            ConvertTo-Json | Set-Content -LiteralPath $identityFile
+        Remove-Item -LiteralPath $pidFile
+        Stop-OwnedNativeRuntime $nativeCache
+        if ($global:stoppedNative -ne 58123 -or (Test-Path -LiteralPath $identityFile)) {
+            throw 'The atomic native identity could not recover a missing legacy PID marker'
+        }
+        $global:stoppedNative = $null
+        '58123' | Set-Content -LiteralPath $pidFile
+        @{pid=58123;executable=$nativePath;startedFileTime=[string]$started.ToFileTimeUtc()} |
+            ConvertTo-Json | Set-Content -LiteralPath $identityFile
+        $global:fixtureProcess.StartTime = $started.AddSeconds(1)
+        Stop-OwnedNativeRuntime $nativeCache
+        if ($null -ne $global:stoppedNative -or (Test-Path $pidFile) -or (Test-Path $identityFile)) {
+            throw 'A recycled PID was signaled or its obsolete identity was left behind'
+        }
+    } finally {
+        Remove-Item Function:\Get-Process,Function:\Stop-Process
+        Remove-Variable -Name fixtureProcess,stoppedNative -Scope Global -ErrorAction SilentlyContinue
+        $env:LOCALAPPDATA = $savedAppData
+    }
     & (Join-Path $temp 'start.ps1')
     if (-not ($global:Calls -match 'compose --env-file deployment.env .*up -d --wait --wait-timeout 1800')) {
         throw 'Bundle launcher did not wait for readiness'
@@ -54,11 +98,11 @@ try {
     # Model selection must survive the Windows wrapper into native setup.
     $setupPath = Join-Path $temp 'setup-windows-accelerator.ps1'
     Set-Content -LiteralPath $setupPath -Value @'
-param($Backend,$Model)
+param($Backend,$Model,$Port,$PlanPath)
 $global:SelectedAccelerator = "$Backend/$Model"
 $cache = Join-Path $PSScriptRoot 'accelerator'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
-@{ok=$true; backend=$Backend; device='GPU0'; fit_target_mib=192} | ConvertTo-Json | Set-Content (Join-Path $cache 'plan.json')
+@{ok=$true; backend=$Backend; device='GPU0'; fit_target_mib=192} | ConvertTo-Json | Set-Content -LiteralPath $PlanPath
 '@
     foreach ($model in @('gemma','gemma-gguf')) {
         foreach ($backend in @('vulkan','cuda')) {

@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS artifact_manifests(
  sha256 TEXT NOT NULL, expected_count INTEGER NOT NULL CHECK(expected_count>=0),
  state TEXT NOT NULL CHECK(state IN ('preparing','ready','invalid')),
  PRIMARY KEY(generation,artifact_name));
+CREATE TABLE IF NOT EXISTS index_embedding_lanes(
+ job_id TEXT PRIMARY KEY REFERENCES index_jobs(job_id) ON DELETE CASCADE,
+ metrics_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS index_stages(
  job_id TEXT NOT NULL REFERENCES index_jobs(job_id), stage TEXT NOT NULL,
  total_items INTEGER NOT NULL, completed_items INTEGER NOT NULL,
@@ -206,6 +209,11 @@ class SqliteIngestionCache:
                 if row:
                     self._db.execute('INSERT OR REPLACE INTO generation_sources VALUES(?,?,?,?,?)',
                                      (self.generation, *row))
+
+    def has_published_generation(self):
+        with self._lock:
+            return self._db.execute("""SELECT 1 FROM schema_meta m JOIN index_jobs j
+                ON j.job_id=m.value WHERE m.key='active_job' AND j.state='published'""").fetchone() is not None
 
     def source_ids(self):
         with self._lock:
@@ -439,6 +447,17 @@ class SqliteIngestionCache:
             self._db.execute('INSERT OR REPLACE INTO artifact_manifests VALUES(?,?,?,?,?,?,?,?)',
                 (self.generation, name, kind, fingerprint, relative, checksum, expected_count, 'ready'))
 
+    def published_artifact(self, name):
+        with self._lock:
+            row = self._db.execute("""SELECT relative_path FROM artifact_manifests
+                WHERE artifact_name=? AND state='ready'
+                AND generation=(SELECT value FROM schema_meta WHERE key='active_job')""", (name,)).fetchone()
+        if row:
+            path = self.path.parent / row[0]
+            if not path.is_symlink() and path.resolve().is_relative_to(self.path.parent.resolve()):
+                return path
+        return None
+
     def stage(self, name, total, completed=0, failed=0, degraded=0, *, state='running'):
         with self._write():
             self._assert_fence()
@@ -447,6 +466,11 @@ class SqliteIngestionCache:
                              (self.generation, name, total, completed, failed, degraded, state, now))
             self._db.execute('UPDATE index_jobs SET active_stage=?,updated_at=? WHERE job_id=? AND fence=?',
                              (name, now, self.generation, self.fence))
+
+    def embedding_lanes(self, metrics):
+        with self._write():
+            self._db.execute('INSERT OR REPLACE INTO index_embedding_lanes VALUES(?,?)',
+                             (self.generation, json.dumps(metrics, sort_keys=True)))
 
     def finish(self, state):
         with self._write():
@@ -508,7 +532,22 @@ def indexing_progress(path):
         if job is None:
             return {}
         result = dict(job)
-        result['stages'] = [dict(row) for row in db.execute('SELECT * FROM index_stages WHERE job_id=?', (job['job_id'],))]
+        stored = {row['stage']: dict(row) for row in db.execute(
+            'SELECT * FROM index_stages WHERE job_id=?', (job['job_id'],))}
+        if 'publish' not in stored and job['state'] == 'published':
+            stored['publish'] = dict(stage='publish', total_items=1, completed_items=1,
+                                     failed_items=0, degraded_items=0, state='complete')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_embedding_lanes'").fetchone():
+            lanes = db.execute('SELECT metrics_json FROM index_embedding_lanes WHERE job_id=?',
+                               (job['job_id'],)).fetchone()
+            if lanes:
+                result['embedding_lanes'] = json.loads(lanes[0])
+        result['stages'] = list(stored.values()) + [
+            dict(stage=name, total_items=0, completed_items=0,
+                 failed_items=0, degraded_items=0, state='pending')
+            for name in ('sources', 'projection', 'exact', 'graph', 'embedding', 'sparse', 'publish')
+            if name not in stored
+        ]
         return result
     finally:
         db.close()
@@ -556,8 +595,18 @@ def candidate_publication(cache_root, runtime):
             # separate transactions. Retain a prepared intent across any failure
             # in that gap so GC cannot discard a possibly published generation.
             with db:
-                db.execute("INSERT OR REPLACE INTO publication_intents VALUES(?,?,'prepared')", (job_id, time.time()))
-            yield
+                now = time.time()
+                db.execute("INSERT OR REPLACE INTO publication_intents VALUES(?,?,'prepared')", (job_id, now))
+                db.execute("INSERT OR REPLACE INTO index_stages VALUES(?, 'publish', 1, 0, 0, 0, 'running', ?)",
+                           (job_id, now))
+                db.execute("UPDATE index_jobs SET active_stage='publish' WHERE job_id=?", (job_id,))
+            try:
+                yield
+            except BaseException:
+                with db:
+                    db.execute("UPDATE index_stages SET state='failed',failed_items=1,updated_at=? WHERE job_id=? AND stage='publish'",
+                               (time.time(), job_id))
+                raise
             with db:
                 current = db.execute("SELECT value FROM schema_meta WHERE key='active_job'").fetchone()
                 if current and current[0] != job_id:
@@ -566,6 +615,8 @@ def candidate_publication(cache_root, runtime):
                 db.execute("UPDATE index_jobs SET state='published',updated_at=? WHERE job_id=? AND fence=?",
                            (time.time(), job_id, fence))
                 db.execute("UPDATE publication_intents SET state='committed' WHERE job_id=?", (job_id,))
+                db.execute("UPDATE index_stages SET state='complete',completed_items=1,updated_at=? WHERE job_id=? AND stage='publish'",
+                           (time.time(), job_id))
         finally:
             db.close()
 

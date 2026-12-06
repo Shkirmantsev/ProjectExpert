@@ -26,3 +26,13 @@ Production promotion SHALL require the same complete launcher acceptance suite.
 #### Scenario: Immediate failure with stderr
 - **WHEN** a verified probe exits23 and writes stderr
 - **THEN** its result retains23 and stderr and does not mutate caller preferences.
+
+### Requirement: Windows native ownership and candidate activation preserve the running deployment
+
+The launcher SHALL validate the PID, executable identity and invariant process creation time before stopping the kit-owned runtime, including one launched from a verified per-user asset cache. A reused PID SHALL leave the unrelated process running. The last active plan SHALL remain until the successful Compose transition, and calibration failure SHALL NOT tear down the production stack.
+
+#### Scenario: An accelerator proposal fails before activation
+
+- **WHEN** a strict accelerator probe or Compose activation fails
+- **THEN** the launcher preserves the prior plan and reports the failure
+- **AND** calibration itself does not invoke Compose down

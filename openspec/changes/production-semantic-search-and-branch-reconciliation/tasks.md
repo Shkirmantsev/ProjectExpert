@@ -319,3 +319,10 @@ Final integrated `python3 harness.py check`: PASS1429 unittest invocations;
 13 optional integration skips in core lane, separate realmodel/PDF checks
 executed unskipped. Wiki/OpenSpec/manifest/MCP checks PASS. Final source and
 container release limits are recorded in docs/PRODUCTION_RECONCILIATION_STATUS.md.
+
+## Migration review fixes
+
+- [x] Pin compatible semantic reads during refresh and surface their serving version.
+- [x] Report pending and publishing stages separately from active index health.
+- [x] Bound native warm-open vector memory through batched validation.
+- [ ] Qualify sustained mixed-device performance and query latency on the work PC.

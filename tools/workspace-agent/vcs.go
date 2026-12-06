@@ -3,10 +3,12 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -54,4 +56,46 @@ func hostVCS(root string) (map[string]string, error) {
 		return map[string]string{"provider": "svn", "head": revision, "revision": revision, "repository_id": uuid, "working_copy_id": identityHash(root)}, nil
 	}
 	return vcs, nil
+}
+
+// The mirror has no .git directory. Pass only ignore decisions for files
+// actually in this transfer so the application can honor explicit inboxes.
+func setIndexGitPolicy(root string, m *Manifest) error {
+	if m.VCS["provider"] != "git" {
+		return nil
+	}
+	git := func(args ...string) ([]string, error) {
+		raw, err := exec.Command("git", append([]string{"-C", root, "ls-files", "-z"}, args...)...).Output()
+		return strings.Split(string(raw), "\x00"), err
+	}
+	paths, err := git("--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	visible := make(map[string]bool, len(paths))
+	for _, name := range paths {
+		visible[name] = true
+	}
+	ignored := make([]string, 0)
+	for name := range m.Files {
+		if !visible[name] {
+			ignored = append(ignored, name)
+		}
+	}
+	sort.Strings(ignored)
+	tracked, err := git("--", "tmp/")
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(tracked))
+	for _, name := range tracked {
+		if _, present := m.Files[name]; present {
+			names = append(names, name)
+		}
+	}
+	raw, _ := json.Marshal(ignored)
+	m.VCS["index_ignored"] = string(raw)
+	raw, _ = json.Marshal(names)
+	m.VCS["index_tracked_tmp"] = string(raw)
+	return nil
 }

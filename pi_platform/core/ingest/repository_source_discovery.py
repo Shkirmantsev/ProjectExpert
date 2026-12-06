@@ -299,10 +299,28 @@ class RepositorySourceDiscovery:
         inbox, inbox_sources = self.discover_inbox(repo_root)
         tmp_sources = self.discover_tmp(repo_root)
         tracked_tmp = set()
-        if (repo_root / "tmp").is_dir() and (repo_root / ".git").exists():
-            tracked = subprocess.run(["git", "-C", str(repo_root), "ls-files", "-z", "--", "tmp/"],
-                                     capture_output=True, check=True, timeout=10)
-            tracked_tmp = {p.decode() for p in tracked.stdout.split(b"\0") if p}
+        git_visible = None
+        ignored_mirror = set()
+        git_control = repo_root / ".git"
+        # A detached .git directory may be only copied metadata. Treat
+        # recognized Git stores and worktree pointers as Git checkouts.
+        if git_control.is_file() or (git_control / "objects").is_dir():
+            safe_dir = f"safe.directory={repo_root}"
+            visible = subprocess.run(
+                ["git", "-c", safe_dir, "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                capture_output=True, check=True, timeout=30)
+            git_visible = {p.decode("utf-8", errors="surrogateescape") for p in visible.stdout.split(b"\0") if p}
+            if (repo_root / "tmp").is_dir():
+                tracked = subprocess.run(
+                    ["git", "-c", safe_dir, "-C", str(repo_root), "ls-files", "-z", "--", "tmp/"],
+                    capture_output=True, check=True, timeout=10)
+                tracked_tmp = {p.decode("utf-8", errors="surrogateescape") for p in tracked.stdout.split(b"\0") if p}
+        elif (repo_root / ".projectexpert-workspace").exists():
+            from pi_platform.core.sync.workspace_sync_contract import WorkspaceSyncFence
+            state = WorkspaceSyncFence(repo_root).committed()
+            vcs = state["vcs"]
+            ignored_mirror = set(json.loads(vcs.get("index_ignored", "[]")))
+            tracked_tmp = set(json.loads(vcs.get("index_tracked_tmp", "[]")))
         entries: list[SourceInventoryEntry] = []
         for dirpath, dirnames, filenames in os.walk(repo_root):
             # Apply excludes to directory pruning so we never
@@ -326,6 +344,8 @@ class RepositorySourceDiscovery:
                 # Untracked tmp inputs are admitted only by the document
                 # scanner, so generic discovery cannot bypass its size/policy.
                 if rel.startswith("tmp/") and rel not in tracked_tmp:
+                    continue
+                if rel in ignored_mirror or (git_visible is not None and rel not in git_visible):
                     continue
                 if self._is_excluded(rel):
                     continue
