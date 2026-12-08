@@ -23,13 +23,13 @@ present. The v2 path reranks DIRECT candidates only, produces
 :class:`SupportEvidence` (never ``RetrievalHit`` with
 ``source="graph"`` / ``"hierarchy"``) and may attach a
 :class:`~pi_platform.core.retrieval.retrieval_trace.RetrievalTrace`.
-The legacy seven-stage path stays byte-identical when none of those
-inputs are provided.
+The legacy path retains its seven-stage order when those inputs are absent.
 """
 
 from __future__ import annotations
 
 import inspect
+import logging
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Mapping, Sequence
@@ -260,31 +260,37 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
         ))
 
         t2 = _now_ms()
-        expansion = self._run_graph_expansion(filtered, graph_budget)
+        seeds = [hit.chunkId for hit in filtered]
+        direct_ids = set(seeds)
+        expansion, graph_error = _graph_stage(self._expand_support,
+            seeds, hops=1, edge_types=None, budget=graph_budget, evidence_kind="graph")
+        expansion = [evidence for evidence in expansion if evidence.chunk_id not in direct_ids]
         graph_duration = _now_ms() - t2
         reports.append(StageReport(
             stage=STAGE_GRAPH_EXPANSION,
             candidatesIn=len(filtered),
             candidatesOut=len(expansion),
             durationMs=graph_duration,
+            error=graph_error,
             budgetExhausted=len(expansion) >= graph_budget,
         ))
 
         t3 = _now_ms()
-        hierarchy = self._run_hierarchy_expansion(
-            filtered, hierarchy_budget,
-        )
+        hierarchy, hierarchy_error = _graph_stage(self._expand_support,
+            seeds, hops=2, edge_types=["PART_OF"], budget=hierarchy_budget, evidence_kind="hierarchy")
+        hierarchy = [evidence for evidence in hierarchy if evidence.chunk_id not in direct_ids]
         hierarchy_duration = _now_ms() - t3
         reports.append(StageReport(
             stage=STAGE_HIERARCHY_EXPANSION,
             candidatesIn=len(filtered),
             candidatesOut=len(hierarchy),
             durationMs=hierarchy_duration,
+            error=hierarchy_error,
             budgetExhausted=len(hierarchy) >= hierarchy_budget,
         ))
 
-        ranked = list(filtered) + list(expansion) + list(hierarchy)
-        dedup_ranked = _dedupe_hits(ranked)[:cand_out]
+        support = (*expansion, *hierarchy)
+        dedup_ranked = _dedupe_hits(filtered)[:cand_out]
         rerank_error = ""
         if self._rerank_enabled(query) and self._reranker is not None:
             t4 = _now_ms()
@@ -322,13 +328,7 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
             bundle = None
         else:
             t5 = _now_ms()
-            bundle = self._context_assembler.assemble(
-                dedup_ranked,
-                contextBudget=ContextBudget(
-                    tokenLimit=query.contextBudget,
-                ),
-                query=query,
-            )
+            bundle = self._assemble_selection_aware(dedup_ranked, query, support, None)
             assembly_duration = _now_ms() - t5
             reports.append(StageReport(
                 stage=STAGE_CONTEXT_ASSEMBLY,
@@ -346,6 +346,7 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
             contextBundle=bundle,
             stageReports=tuple(reports),
             budgetUsed=budget_used,
+            support_count=len(support),
         )
 
     # -- v0.8-refinement twelve-stage path ---------------------------------
@@ -356,7 +357,7 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
         The v2 path is gated on additive inputs only: a selection
         port, explicit ``RetrievalQuery.query_features`` or an
         explicit ``include_trace`` request. With none of them set the
-        legacy seven-stage path stays byte-identical.
+        seven-stage path remains available.
         """
         return (
             self._selection is not None
@@ -511,7 +512,7 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
             h.chunkId for h in protected
         ]
         t4 = _now_ms()
-        graph_support = self._expand_support(
+        graph_support, graph_error = _graph_stage(self._expand_support,
             seeds, hops=1, edge_types=None, budget=graph_budget,
             evidence_kind="graph",
         )
@@ -521,12 +522,13 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
             candidatesIn=max(len(seeds), len(graph_support)),
             candidatesOut=len(graph_support),
             durationMs=graph_duration,
+            error=graph_error,
             budgetExhausted=len(graph_support) >= graph_budget,
         ))
 
         # i) hierarchy / adjacent expansion (PART_OF, two hops).
         t5 = _now_ms()
-        hierarchy_support = self._expand_support(
+        hierarchy_support, hierarchy_error = _graph_stage(self._expand_support,
             seeds, hops=2, edge_types=["PART_OF"],
             budget=hierarchy_budget, evidence_kind="hierarchy",
         )
@@ -536,6 +538,7 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
             candidatesIn=max(len(seeds), len(hierarchy_support)),
             candidatesOut=len(hierarchy_support),
             durationMs=hierarchy_duration,
+            error=hierarchy_error,
             budgetExhausted=len(hierarchy_support) >= hierarchy_budget,
         ))
         support_evidence = tuple(graph_support) + tuple(hierarchy_support)
@@ -625,62 +628,6 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
 
     # -- internal helpers --------------------------------------------------
 
-    def _run_graph_expansion(
-        self, hits: Sequence[RetrievalHit], budget: int,
-    ) -> list[RetrievalHit]:
-        if self._graph_expansion is None:
-            return []
-        seeds = [h.chunkId for h in hits][: max(1, budget // 3)]
-        try:
-            expansion = self._graph_expansion.expand(
-                seeds, hops=1, edge_types=None, budget=budget,
-            )
-        except Exception:
-            return []
-        return [
-            RetrievalHit(
-                chunkId=entity.id,
-                score=0.5,
-                source="graph",
-                snippet=getattr(entity, "description", "") or "",
-                contentHash=entity.id,
-                metadata=entity.metadata
-                if hasattr(entity, "metadata") else hits[0].metadata,
-                knowledgeState=entity.knowledgeState
-                if hasattr(entity, "knowledgeState") else hits[0].knowledgeState,
-            )
-            for entity in expansion.expandedEntities[:budget]
-            if not any(h.chunkId == entity.id for h in hits)
-        ]
-
-    def _run_hierarchy_expansion(
-        self, hits: Sequence[RetrievalHit], budget: int,
-    ) -> list[RetrievalHit]:
-        if self._graph_expansion is None:
-            return []
-        seeds = [h.chunkId for h in hits][: max(1, budget // 3)]
-        try:
-            expansion = self._graph_expansion.expand(
-                seeds, hops=2, edge_types=["PART_OF"], budget=budget,
-            )
-        except Exception:
-            return []
-        return [
-            RetrievalHit(
-                chunkId=entity.id,
-                score=0.4,
-                source="hierarchy",
-                snippet=getattr(entity, "description", "") or "",
-                contentHash=entity.id,
-                metadata=entity.metadata
-                if hasattr(entity, "metadata") else hits[0].metadata,
-                knowledgeState=entity.knowledgeState
-                if hasattr(entity, "knowledgeState") else hits[0].knowledgeState,
-            )
-            for entity in expansion.expandedEntities[:budget]
-            if not any(h.chunkId == entity.id for h in hits)
-        ]
-
     def _extract_query_features(self, text: str) -> object | None:
         """Analyse ``text`` into :class:`QueryFeatures`, if available.
 
@@ -719,18 +666,14 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
         """Expand ``seeds`` and wrap the result as SupportEvidence.
 
         Never constructs a ``RetrievalHit`` with ``source="graph"``
-        or ``"hierarchy"``; any failure yields an empty list instead
-        of raising.
+        or ``"hierarchy"``. The stage runner reports adapter failures.
         """
         if self._graph_expansion is None or not seeds:
             return []
         limited = list(seeds)[: max(1, budget // 3)]
-        try:
-            expansion = self._graph_expansion.expand(
-                limited, hops=hops, edge_types=edge_types, budget=budget,
-            )
-        except Exception:
-            return []
+        expansion = self._graph_expansion.expand(
+            limited, hops=hops, edge_types=edge_types, budget=budget,
+        )
         return self._to_support_evidence(
             expansion, evidence_kind=evidence_kind,
         )[:budget]
@@ -738,40 +681,20 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
     def _to_support_evidence(
         self, expansion: object, evidence_kind: str,
     ) -> list[SupportEvidence]:
-        """Safely convert a graph expansion result into SupportEvidence.
-
-        Reads ``entity.id``, ``entity.description`` and
-        ``entity.metadata`` defensively; any failure yields ``[]``
-        instead of raising.
-        """
-        try:
-            entities = getattr(expansion, "expandedEntities", ()) or ()
-            out: list[SupportEvidence] = []
-            for entity in entities:
-                try:
-                    chunk_id = str(getattr(entity, "id", "") or "")
-                    if not chunk_id:
-                        continue
-                    snippet = str(
-                        getattr(entity, "description", "") or "",
-                    )
-                    metadata = getattr(entity, "metadata", None)
-                    document_id = ""
-                    if metadata is not None:
-                        document_id = str(
-                            getattr(metadata, "documentId", "") or "",
-                        )
-                    out.append(SupportEvidence(
-                        chunk_id=chunk_id,
-                        snippet=snippet,
-                        evidence_kind=evidence_kind,
-                        source_document_id=document_id,
-                    ))
-                except Exception:
-                    continue
-            return out
-        except Exception:
-            return []
+        """Convert graph evidence while preserving its source document."""
+        out = []
+        for entity in expansion.expandedEntities:
+            chunk_id = str(getattr(entity, "id", "") or "")
+            if not chunk_id:
+                continue
+            metadata = getattr(entity, "metadata", None)
+            out.append(SupportEvidence(
+                chunk_id=chunk_id,
+                snippet=str(getattr(entity, "description", "") or ""),
+                evidence_kind=evidence_kind,
+                source_document_id=str(getattr(metadata, "documentId", "") or ""),
+            ))
+        return out
 
     def _assemble_selection_aware(
         self, direct_hits: Sequence[RetrievalHit], query: RetrievalQuery,
@@ -861,21 +784,35 @@ class MultiStageRetrievalCore(MultiStageRetrievalPort):
                 h.chunkId for h in selection_result.dropped_duplicate
             ),
         })
+        errors = {report.stage: report.error for report in reports if report.error}
         builder.set("graph_expansion", {
             "seeds": tuple(seeds),
             "evidence": tuple(s.chunk_id for s in graph_support),
             "evidence_kind": "graph",
+            **({"error": errors[STAGE_GRAPH_EXPANSION]} if STAGE_GRAPH_EXPANSION in errors else {}),
         })
         builder.set("hierarchy_expansion", {
             "seeds": tuple(seeds),
             "evidence": tuple(s.chunk_id for s in hierarchy_support),
             "evidence_kind": "hierarchy",
+            **({"error": errors[STAGE_HIERARCHY_EXPANSION]} if STAGE_HIERARCHY_EXPANSION in errors else {}),
         })
         for decision in budget_decisions:
             builder.add_budget_decision(decision)
         for report in reports:
             builder.add_timing(report.stage, report.durationMs)
         return builder.build()
+
+
+def _graph_stage(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs), ""
+    except Exception as exc:
+        # Keep direct evidence and report the failure without disclosing paths
+        # or messages embedded in adapter exceptions.
+        detail = f"Graph evidence unavailable ({type(exc).__name__})"
+        logging.getLogger(__name__).warning("%s: %s", operation.__name__, detail)
+        return [], detail
 
 
 def _now_ms() -> int:

@@ -1205,7 +1205,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "refresh-failed", "error": str(exc)}), flush=True)
 
     def execute_admin_job(kind, details):
-        if kind in {"reindex", "knowledge.restore"}:
+        if kind == "reindex":
             try:
                 # Use the monitor's serialized refresh/publication path. A direct
                 # bootstrap here left its baseline stale and scheduled another
@@ -1216,9 +1216,6 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 if runtime is not None:
                     report = runtime.extra.get('indexing_report')
                     export = runtime.extra.get('portable_export', {'state': 'off'})
-                    if kind == 'knowledge.restore':
-                        return {'state': 'index-updated', 'searchReady': readiness.is_ready(),
-                                'portable_import': runtime.extra.get('portable_import', {})}
                     return {'localIndexReady': readiness.is_ready(),
                         'source_coverage': runtime.extra.get('source_coverage', {}),
                         'source_parse_hits': runtime.extra.get('source_parse_hits', 0),
@@ -1239,6 +1236,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 if not isinstance(exc, CandidateIndexingError) and server.refresh_requested is not None:
                     server.refresh_requested()
                 raise
+        elif kind == 'knowledge.restore':
+            return _restore_served_target(knowledge_sync, monitor, service._retrieval)
         elif kind == 'knowledge.export':
             return knowledge_sync.export()
         elif kind == 'knowledge.publish':
@@ -1254,6 +1253,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     from ..adapters.orchestration.knowledge_sync import KnowledgeSyncCoordinator
     knowledge_sync = KnowledgeSyncCoordinator(target, cache_root,
+        index=lambda **kwargs: _bootstrap_and_index_target(
+            target, service=service, readiness=readiness, cache_root=cache_root, **kwargs),
         authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
@@ -2331,6 +2332,27 @@ def _local_hf_snapshot(model_id: str) -> Optional[Path]:
         return snapshot if snapshot.is_dir() else None
 
 
+def _restore_served_target(knowledge_sync, monitor, retrieval):
+    """Run explicit restore without requesting the monitor's normal build."""
+    from ..core.sync.version_monitor import ProjectVersionState
+    from ..ports import RuntimeNotReadyError
+
+    def restore():
+        result = knowledge_sync.restore()
+        if result['requiresReindex']:
+            try:
+                retrieval.pin()
+            except RuntimeNotReadyError:
+                pass
+            else:
+                result['searchReady'] = True
+            return result, None
+        version = retrieval.version
+        return result, ProjectVersionState(version.head, version.branch, version.working_tree_fingerprint)
+
+    return monitor.restore(restore)
+
+
 def _refresh_served_target(target, *, service, readiness, cache_root, **selection):
     """Make compatible Git evidence available before computing a cold delta."""
     from ..core.orchestration.repository_indexing import RestoreRequiresReindex
@@ -2373,6 +2395,7 @@ def _bootstrap_and_index_target(
     import hashlib
     from dataclasses import replace
     from ..core.sync import ProjectLock
+    from ..core.sync.restore_contract import RestoreRequiresReindex
     from ..core.sync.readiness import DefaultKnowledgeReadiness
     from ..adapters.ui.composition import persist_readiness
     from ..core.control.retrieval_settings import load_retrieval_settings, save_retrieval_settings
@@ -2405,6 +2428,10 @@ def _bootstrap_and_index_target(
                             "index_generation": result["active_index_generation"],
                         })
                     return result
+        except RestoreRequiresReindex:
+            # Expected for incomplete snapshots. Keep the last published
+            # generation and its readiness state available.
+            raise
         except Exception as exc:
             readiness.record_failure(str(exc))
             try:
@@ -2506,7 +2533,7 @@ def _bootstrap_and_index_target_locked(
     save_retrieval_settings(settings, target)
 
     from ..adapters.orchestration.managed_runtime import apply_selection
-    managed_execution = None if restore_partial else apply_selection(
+    managed_execution = None if restore_only else apply_selection(
         cache_root, initial_config.embedding_model, initial_config.embedding_device)
 
     from ..core.sync.version_monitor import retrieval_policy_identity

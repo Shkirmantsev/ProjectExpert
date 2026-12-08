@@ -66,6 +66,13 @@ function formatAutomaticExport(report) {
 function formatResult(targetId, result) {
   if (targetId === 'knowledge-sync-result' && result && typeof result === 'object') {
     var report = result.result || result;
+    if (report.state === 'requires-reindex') {
+      return 'The Git snapshot cannot restore a complete index. Use Update local index to process missing data.' +
+        (report.searchReady ? ' Your current search is still available.' : '');
+    }
+    if (report.state === 'portable-restored') {
+      return 'Saved index restored. This operation reused existing sources and embeddings.';
+    }
     if (report.state === 'no-exportable-sources') {
       return 'No independently safe export context is available.\nLocal search and MCP keep the complete context. Update the local index after enabling sharing.' +
         (report.cleanupRequired ? '\nPreviously generated files need owner-reviewed cleanup before sharing.' : '');
@@ -410,7 +417,7 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
   function knowledgeAction(operation, payload) {
-    var buttons = ['admin-reindex-button', 'knowledge-export-button', 'knowledge-publish-button'];
+    var buttons = ['admin-reindex-button', 'knowledge-restore-button', 'knowledge-export-button', 'knowledge-publish-button'];
     buttons.forEach(function (id) { document.getElementById(id).disabled = true; });
     var output = document.getElementById('knowledge-sync-result');
     output.setAttribute('aria-busy', 'true');
@@ -428,6 +435,9 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   if (document.getElementById('knowledge-export-button')) {
     reloadProtected.push(loadKnowledgeSettings);
+    document.getElementById('knowledge-restore-button').addEventListener('click', function () {
+      knowledgeAction('restore');
+    });
     document.getElementById('knowledge-export-button').addEventListener('click', function () {
       knowledgeAction('export');
     });

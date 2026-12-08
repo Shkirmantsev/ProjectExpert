@@ -375,3 +375,13 @@ A configured token protects administration and integrations. Viewer browser
 search and browsing remain available, along with a limited view of index
 status. The UI reveals administration only after server confirmation.
 Archived as `2026-11-24-separate-ui-viewer-and-admin`.
+
+## Continuous MCP knowledge and explicit Git restore — 2026-12-09
+
+MCP and the browser can serve compatible published evidence while a local
+update catches up. Explicit Git restore requires complete compatible data and
+performs no parsing, OCR, embedding or runtime calibration. The accepted
+graph and retrieval capabilities cover canonical dependency relations and
+visible graph-stage diagnostics. MCP reports cited conflicts and queues
+incremental semantic indexing after curated Wiki writes. The change is archived as
+`2026-12-09-keep-mcp-knowledge-live`.

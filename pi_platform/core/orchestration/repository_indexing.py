@@ -96,10 +96,45 @@ def _load_cache(path):
     return cache
 
 
+def _dependency_pin_conflicts(entities):
+    """Derive incompatible unconditional exact Python pins from one manifest."""
+    import re
+    from collections import defaultdict
+    from pi_platform.core.canonical.value_types import Evidence, Relation
+
+    declared = defaultdict(dict)
+    for entity in entities:
+        attrs = entity.metadata.extensions
+        path, scope, specifier = entity.metadata.sourcePath, attrs.get('scope'), attrs.get('specifier')
+        if (entity.family != 'Dependency' or attrs.get('ecosystem') != 'python'
+                or not path or attrs.get('marker') or attrs.get('url')
+                or not isinstance(scope, str) or not scope or not isinstance(specifier, str)):
+            continue
+        pin = re.fullmatch(r'==([0-9]+(?:\.[0-9]+)*)', specifier)
+        if pin is None:
+            continue
+        parts = [part.lstrip('0') or '0' for part in pin[1].split('.')]
+        while len(parts) > 1 and parts[-1] == '0':
+            parts.pop()
+        declared[(path, scope, entity.label)].setdefault(tuple(parts), entity)
+
+    for (_, scope, package), versions in declared.items():
+        if len(versions) < 2:
+            continue
+        ordered = iter(sorted(versions.items()))
+        baseline, left = next(ordered)
+        for version, right in ordered:
+            state = KnowledgeState.CONFLICTING
+            evidence = Evidence(state, 'python-exact-pin-conflict/1',
+                left.metadata.extensions.get('pi_evidence', {}).get('sourceHash'),
+                rationale=f'{package} in {scope} requires both {".".join(baseline)} and {".".join(version)}')
+            yield Relation(left.id, right.id, 'CONFLICTS_WITH', evidence=(evidence,), knowledgeState=state)
+
+
 def _candidate_graph(target, cache_root, cache, *, progress=None):
     """Snapshot graph bodies into a disposable generation, never canonical Git."""
     from pi_platform.adapters.runtime.sharded_graph import LocalShardedGraph
-    from pi_platform.adapters.runtime.graph_expansion import ProductionGraphExpansion
+    from pi_platform.adapters.runtime.graph_expansion import ProductionGraphExpansion, canonical_relation_family
     from pi_platform.core.canonical.value_types import Entity, Relation, from_canonical_json
     def canonical_records():
         for raw in cache.iter_records():
@@ -129,7 +164,13 @@ def _candidate_graph(target, cache_root, cache, *, progress=None):
         if {'id', 'family', 'label'}.issubset(record):
             entities[record['id']] = from_canonical_json(Entity, json.dumps(record))
         elif {'sourceId', 'targetId', 'family'}.issubset(record):
-            relations[(record['sourceId'], record['targetId'], record['family'])] = from_canonical_json(Relation, json.dumps(record))
+            relation = from_canonical_json(Relation, json.dumps(record))
+            family = canonical_relation_family(relation.family)
+            key = (relation.sourceId, relation.targetId, family)
+            if relation.family == family or key not in relations:
+                relations[key] = replace(relation, family=family)
+    for relation in _dependency_pin_conflicts(entities.values()):
+        relations.setdefault((relation.sourceId, relation.targetId, relation.family), relation)
     bodies = [json.dumps(__import__('dataclasses').asdict(v), sort_keys=True) for v in (*entities.values(), *relations.values())]
     generation = hashlib.sha256('\n'.join(sorted(bodies)).encode()).hexdigest()
     graph = LocalShardedGraph(cache_root / 'indexes' / 'graph' / generation)

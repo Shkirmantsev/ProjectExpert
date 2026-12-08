@@ -52,10 +52,10 @@ and keyword search when no compatible vectors are ready. The UI and MCP expose
 pending coverage, and a later same-checkout refresh keeps the compatible published
 generation readable. Checkout and retrieval-policy changes still fence evidence.
 
-The browser uses **Update local index** for both a Git import and an ordinary
-refresh. The existing administrative restore endpoint uses that same queue.
-The explicit `canonical restore-only` CLI operation still requires full
-coverage and performs no additional indexing. A partial imported generation
+The browser uses **Update local index** for incremental refresh. **Restore saved index**
+and the administrative `knowledge/restore` endpoint require a complete compatible
+snapshot, like `canonical restore-only`. They report missing coverage without parsing
+sources, running OCR or creating embeddings. A partial imported generation
 cannot replace the safe Git snapshot through export.
 
 ## Durable boundaries

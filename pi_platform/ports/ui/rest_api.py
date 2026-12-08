@@ -98,6 +98,7 @@ class RetrieveResult:
     uncertainties: Sequence[Any] = ()
     budget_used: int = 0
     serving_version: Optional[dict] = None
+    explanations: Sequence[str] = ()
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "openspec/changes/archive/2026-12-09-keep-mcp-knowledge-live"
+  ],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Rebased the overlapping active OpenSpec proposal on the accepted same-checkout serving rule"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-08T23:16:30+00:00",
+    "id": "complete-mcp-graph-restore",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-08T23:28:54+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Published graph reports failures; legacy lineage resolves; real incompatible pins are cited; strict restore never parses or embeds"
+    ],
+    "goal": "Expose graph diagnostics and real conflicts, unify relation matching and restore strict Git UI operation",
+    "openspec_change": "keep-mcp-knowledge-live",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full Linux harness check passed, including OpenSpec, Wiki, loopback and Docker acceptance; browser contract and standalone strict-restore smoke passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

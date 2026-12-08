@@ -49,3 +49,15 @@ an approval token.
 
 - **WHEN** a publisher receives a refresh approval
 - **THEN** it refuses the request and leaves Git files unchanged
+
+### Requirement: Conflicts from incompatible declared Python pins are cited
+
+The MCP conflict report SHALL report incompatible unconditional exact numeric
+pins for the same package and scope in one indexed Python manifest with
+evidence for both declarations. Equivalent pins and pins guarded by environment
+markers SHALL NOT be classified as conflicts by this rule.
+
+#### Scenario: Two requirements declare incompatible exact pins
+
+- **WHEN** one manifest requires two different exact versions of the same package in the same scope
+- **THEN** `project.get_conflicts` reports both declarations and cites the manifest

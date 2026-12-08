@@ -124,6 +124,12 @@ def _stale_facts(snapshot: Any) -> Sequence[Any]:
     return tuple(stale)
 
 
+def _graph_warnings(retrieval):
+    return tuple(f"{stage.stage}: {stage.error}"
+                 for stage in getattr(retrieval, "stageReports", ())
+                 if stage.stage in {"graph_expansion", "hierarchy_expansion"} and stage.error)
+
+
 class RestService(RestApiPort):
     """Domain implementation of the ten §44.3 UI operations."""
 
@@ -225,7 +231,7 @@ class RestService(RestApiPort):
             results=hits,
             provenance=hits,
             answer=getattr(result, "llm_completion", None),
-            explanations=tuple(getattr(result, "explanations", ()) or ()),
+            explanations=(*tuple(getattr(result, "explanations", ()) or ()), *_graph_warnings(retrieval)),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
             serving_version=getattr(retrieval, "serving_version", None),
         )
@@ -249,6 +255,7 @@ class RestService(RestApiPort):
             uncertainties=tuple(getattr(result, "uncertainties", ()) or ()),
             budget_used=int(getattr(result, "budgetUsed", 0) or 0),
             serving_version=getattr(result, "serving_version", None),
+            explanations=_graph_warnings(result),
         )
 
     def sources(self, actor: UiActor) -> SourcesResult:

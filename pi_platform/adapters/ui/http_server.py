@@ -635,7 +635,8 @@ def _post_route(
                 text=str(body.get("text", "")), top_k=int(body.get("top_k", 10)), filters=body.get("filters"),
             ))
             return QueryResult(mode="RETRIEVAL", results=result.results,
-                               provenance=result.results, budget_used=result.budget_used, serving_version=result.serving_version)
+                               provenance=result.results, budget_used=result.budget_used, serving_version=result.serving_version,
+                               explanations=result.explanations)
         return server.service.query(
             actor,
             QueryRequest(

@@ -29,7 +29,8 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         import urllib.request
         from pi_platform.adapters.ui.composition import build_ui_service
         from pi_platform.adapters.ui.http_server import UiHttpServer
-        from pi_platform.cli.main import _bootstrap_and_index_target
+        from pi_platform.cli.main import _bootstrap_and_index_target, _restore_served_target
+        from pi_platform.core.sync.version_monitor import PollingProjectVersionMonitor
         self.publish_runtime(self.build())
         self.publish(self.stage(vectors=True))
         clone = self.clone()
@@ -39,7 +40,11 @@ class KnowledgeWorkflowTests(PortableProductionTests):
             index=lambda **kw: _bootstrap_and_index_target(clone, service=service, readiness=ready,
                                                           cache_root=self.cache(clone), **kw))
         server.admin_routes.knowledge_sync = coordinator
-        server.admin_routes.job_executor = lambda kind, details: coordinator.restore()
+        def unexpected_delta(_event):
+            self.fail('Strict restore must leave the polling baseline current without a delta')
+        monitor = PollingProjectVersionMonitor(clone, on_change=unexpected_delta, cache_root=self.cache(clone))
+        server.admin_routes.job_executor = lambda kind, details: _restore_served_target(
+            coordinator, monitor, service._retrieval)
         server.start_background()
         self.addCleanup(server.stop)
         def request(path, body=None):
@@ -51,7 +56,9 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         with patch('pi_platform.adapters.ingest.local_pipeline_driver.LocalPipelineDriver.run_many',
                    side_effect=AssertionError('HTTP restore scheduled parsing')), patch(
                    'pi_platform.adapters.retrieval.hashing_embedding_model.HashingEmbeddingAdapter.embed_request',
-                   side_effect=AssertionError('HTTP restore called model')):
+                   side_effect=AssertionError('HTTP restore called model')), patch(
+                   'pi_platform.adapters.orchestration.managed_runtime.apply_selection',
+                   side_effect=AssertionError('HTTP restore calibrated the embedding runtime')):
             job = request('/api/v1/admin/knowledge/restore', {})['job_id']
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -61,8 +68,14 @@ class KnowledgeWorkflowTests(PortableProductionTests):
                 time.sleep(0.01)
             self.assertEqual(result['status'], 'completed', result)
             self.assertTrue(result['result']['searchReady'], result)
+            self.assertIsNone(monitor.poll_once())
+            (clone / 'pending.md').write_text('# A source still needs indexing', encoding='utf-8')
+            incomplete = _restore_served_target(coordinator, monitor, service._retrieval)
+            self.assertTrue(incomplete['requiresReindex'], incomplete)
+            self.assertTrue(incomplete['searchReady'], incomplete)
+            self.assertTrue(ready.is_ready())
         self.assertTrue(ready.is_ready())
-        self.assertEqual(request('/api/v1/admin/knowledge/status')['localIndexReady'], True)
+        self.assertEqual(request('/api/v1/admin/knowledge/status')['localIndexReady'], False)
     def test_project_preference_controls_auto_export_after_local_publication(self):
         from pi_platform.cli.main import _bootstrap_and_index_target
         coordinator = self.coordinator()
@@ -419,6 +432,43 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         queued = call('refresh_sources', approval_id=issue('refresh_sources'))
         self.assertEqual(queued, {'ok': True, 'state': 'queued'})
         self.assertIsNotNone(monitor.poll_once())
+
+    def test_published_python_and_maven_relationships_and_pin_conflict(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+
+        target = self.root
+        (target / 'requirements.txt').write_text(
+            'requests==1.0\nrequests==2.0\npytest==8.0\npytest==8.0.0\n'
+            'idna==2; os_name == "posix"\nidna==3; os_name == "nt"\n', encoding='utf-8')
+        (target / 'pom.xml').write_text(
+            '<project><artifactId>example</artifactId><dependencies><dependency>'
+            '<groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version>'
+            '</dependency></dependencies></project>', encoding='utf-8')
+        (target / 'library.py').write_text('def example(): return True\n', encoding='utf-8')
+        service, ready = build_ui_service(repo_root=target, cache_root=self.cache(), defer_runtime=True)
+        _bootstrap_and_index_target(target, service=service, readiness=ready, cache_root=self.cache())
+        server, _, _, _ = _build_embedded_mcp_and_a2a(
+            target=target, cache_root=self.cache(), service=service, readiness=ready)
+
+        def call(name, **args):
+            result = asyncio.run(server.call_tool('project.' + name, args))
+            self.assertTrue(result['ok'], result)
+            return result
+
+        for name in ('requests', 'junit:junit'):
+            refs = call('find_references', symbol=name)['references']
+            self.assertIn('DEPENDS_ON', {row.get('relation', {}).get('family') for row in refs})
+        graph = service._retrieval.handle.graph
+        for label, relation in (('requirements.txt', 'DEPENDS_ON'), ('library.py', 'CONTAINS')):
+            edges = graph.expand(graph.ids_named(label), hops=1).expandedRelations
+            self.assertIn(relation, {edge.family for edge in edges})
+        conflicts = call('get_conflicts')['conflicts']
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(conflicts[0]['relation']['family'], 'CONFLICTS_WITH')
+        self.assertEqual(conflicts[0]['citation']['path'], 'requirements.txt')
+
 
 
 def load_tests(loader, tests, pattern):

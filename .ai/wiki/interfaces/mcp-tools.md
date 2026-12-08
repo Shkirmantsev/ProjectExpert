@@ -47,11 +47,16 @@ retrieval policy requires a compatible generation before evidence can be served.
 | `project.trace_requirement` | Typed relationships and literal mentions of a requirement, with citations. |
 | `project.find_references` | Recorded incoming relationships and indexed mentions of a symbol, optionally scoped by path. |
 | `project.get_project_version` | The runtime identity and freshness of the serving generation. |
-| `project.get_conflicts` | Recorded contradictory graph relationships and chunks marked conflicting. |
+| `project.get_conflicts` | Recorded contradictory relations, conflicting chunks, and incompatible unconditional numeric pins for the same Python package and scope in one manifest. |
 | `project.get_stale_knowledge` | Stale IDs recorded in reconciliation, graph entities or indexed chunks. |
 | `project.build_task_context` | Bounded task-context bundle. |
 | `project.materialize_knowledge` | Publish reviewed Git files with `staging_id` and approval for that snapshot. |
 | `project.refresh_sources` | Queue incremental indexing after verifying the refresh approval. |
+
+Graph and hierarchy stage reports identify adapter failures while retaining
+direct retrieval evidence. Published graph queries normalize legacy
+`DEPENDSON` to `DEPENDS_ON` and preserve references from cached declarations.
+
 
 ## Dependency research tools — 2026-10-27
 

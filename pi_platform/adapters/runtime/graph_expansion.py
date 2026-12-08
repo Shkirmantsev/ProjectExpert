@@ -18,7 +18,8 @@ isolation guard).
 from __future__ import annotations
 
 from collections import deque
-from typing import Deque, Mapping, Optional, Sequence, Set, Tuple
+from dataclasses import replace
+from typing import Deque, Mapping, Optional, Sequence, Tuple
 
 from pi_platform.core.canonical.value_types import Entity
 from pi_platform.ports.runtime.graph import GraphPort
@@ -53,8 +54,17 @@ DEFAULT_EDGE_TYPES: Tuple[str, ...] = (
     "DESCRIBES",
     "CALLS",
     "USES",
+    "CONTAINS",
+    "EXTENDS",
+    "ANNOTATED_BY",
+    "DECLARED_BY",
 )
 DEFAULT_BUDGET = 50
+
+
+def canonical_relation_family(family: str) -> str:
+    """Map old adapter/cache labels to the public graph vocabulary."""
+    return "DEPENDS_ON" if family == "DEPENDSON" else family
 
 
 class ProductionGraphExpansion(GraphExpansionPort):
@@ -103,7 +113,7 @@ class ProductionGraphExpansion(GraphExpansionPort):
             tuple(edge_types) if edge_types is not None
             else self._default_edge_types
         )
-        active_edge_set: Set[str] = set(active_edge_types)
+        active_edge_set = {canonical_relation_family(family) for family in active_edge_types}
         self._expansions += 1
         entities: list[Entity] = []
         relations: list = []
@@ -130,17 +140,15 @@ class ProductionGraphExpansion(GraphExpansionPort):
                 seen_entities.add(current_id)
             if depth >= hops:
                 continue
-            outgoing = self._graph.get_relations(
-                current_id, edge_type=None,
-            )
-            for rel in outgoing:
-                if rel.family not in active_edge_set:
+            for rel in self.relations(current_id):
+                family = canonical_relation_family(rel.family)
+                if rel.sourceId != current_id or family not in active_edge_set:
                     continue
-                rel_key = (rel.sourceId, rel.targetId, rel.family)
+                rel_key = (rel.sourceId, rel.targetId, family)
                 if rel_key in seen_relation_keys:
                     continue
                 seen_relation_keys.add(rel_key)
-                relations.append(rel)
+                relations.append(rel if rel.family == family else replace(rel, family=family))
                 if rel.targetId in seen_entities:
                     continue
                 if len(entities) >= budget:

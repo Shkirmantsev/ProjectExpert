@@ -186,6 +186,8 @@ async function main() {
   assert.equal(secured.node('access-token').value, '');
   assert.match(b.context.formatResult('wiki-result',{documents:[{path:'page.md',text:'# Useful wiki'}]}),/# Useful wiki/);
   assert.match(b.context.formatResult('query-result',{results:[{metadata:{sourcePath:'brief.md'},snippet:'Evidence',score:0.5}]}),/brief.md.*score 0.5\nEvidence/);
+  b.node('knowledge-restore-button').listeners.click();await flush();await flush();
+  assert.match(b.node('knowledge-sync-result').textContent,/Use Update local index/);
   const catchingUp = browser({catchup:{pending_sources:2,pending_vectors:3}}); await flush();
   assert.match(catchingUp.node('bootstrap-status').textContent,/Imported knowledge is searchable/);
   b.node('knowledge-share').checked=true;

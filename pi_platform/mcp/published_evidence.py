@@ -73,7 +73,13 @@ def lookup(handle, operation, *, term='', limit=25, scope='', symbol_lookup=Fals
     if operation == 'conflicts':
         edges = runtime.extra.get('conflicting_relations', ())
         chunks = runtime.extra.get('conflicting_chunks', ())
-        results = [_edge_record(graph, relation, relation.sourceId) for relation in edges[:limit]]
+        results = []
+        for relation in edges[:limit]:
+            record = _edge_record(graph, relation, relation.sourceId)
+            if left := graph.entity(relation.sourceId):
+                record['opposing_entity'] = asdict(left)
+                record['opposing_citation'] = _citation(left.metadata)
+            results.append(record)
         results.extend(_hit_record(hit, 'conflicting-chunk') for hit in chunks[:limit - len(results)])
         return {'conflicts': results, 'truncated': len(edges) + len(chunks) > limit}
 
