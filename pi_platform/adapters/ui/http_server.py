@@ -602,6 +602,7 @@ def _viewer_index_status(status):
     public = {
         "source_coverage": {key: coverage[key] for key in ("eligible", "indexed", "skipped") if key in coverage},
         "indexed_wiki_pages": retrieval.get("indexed_wiki_pages", 0),
+        "portable_catchup": retrieval.get("portable_catchup"),
         "indexing_progress": {
             "state": progress.get("state"),
             "embedding_lanes": progress.get("embedding_lanes"),

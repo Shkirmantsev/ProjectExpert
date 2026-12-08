@@ -188,6 +188,8 @@ def build_default_tool_context(
     capability_discovery: "object | None" = None,
     readiness: "object | None" = None,
     dependency_research: "object | None" = None,
+    refresh_requested=None,
+    materialise=None,
 ) -> ToolContext:
     """Build a production-default :class:`ToolContext`.
 
@@ -300,4 +302,6 @@ def build_default_tool_context(
         trace_store=trace_store,
         debug_mode=effective_debug,
         dependency_research=dependency_research,
+        refresh_requested=refresh_requested,
+        materialise=materialise,
     )

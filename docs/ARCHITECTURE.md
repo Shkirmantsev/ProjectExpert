@@ -98,9 +98,17 @@ validated candidate, and freshness-sensitive operations use the current
 readiness gate.
 
 A portable Git snapshot is separate from the runtime SQLite and ANN files.
-Ordinary refresh can verify snapshot shard checksums using a private import
-receipt. It rebuilds the full verification spool when an import or explicit
-restore needs compatible data.
+On a cold start, compatible outputs from the verified snapshot can form an
+initial search generation. Existing vectors join that generation when compatible;
+exact and keyword search cover imported text without vectors. The monitor builds
+the remaining delta and atomically publishes its generation. During this period
+MCP and the browser pin compatible evidence and report pending coverage.
+Subsequent refresh uses the private import receipt and verifies snapshot bytes
+without rebuilding the verification spool when cached outputs still match.
+
+MCP requirement and symbol lookups use graph relations and the exact index
+from the same published handle. A literal occurrence carries a citation with
+its evidence type. It does not assert an implementation relationship.
 
 ## Canonical and disposable data
 

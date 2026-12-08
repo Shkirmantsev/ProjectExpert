@@ -43,7 +43,7 @@ function browser(options = {}) {
       else if (path.endsWith('/ui-version')) body = {ui_contract:'knowledge-sync/2',ui_build:'fixture-build'};
       else if (path.endsWith('/auth-status')) body = {token_required:options.auth || false,local_owner_access:!options.auth,admin_access:!options.auth || init.headers.Authorization === "Bearer api-token"};
       else if (path.endsWith('/wizard')) {body = {job_id:'apply-123'}; status=202;}
-      else if (path.endsWith('/indexing-status')) body = {ready: Boolean(options.coverage) || ++readyChecks > 2, hydration:{in_progress:true}, indexes:{active_sources:3,retrieval:{execution:{mode:options.mode || 'CPU',backend:'cpu',reason:'Verified deployment CPU profile',source:'selected deployment profile'},source_coverage:options.coverage}}};
+      else if (path.endsWith('/indexing-status')) body = {ready: Boolean(options.coverage) || ++readyChecks > 2, hydration:{in_progress:true}, indexes:{active_sources:3,retrieval:{execution:{mode:options.mode || 'CPU',backend:'cpu',reason:'Verified deployment CPU profile',source:'selected deployment profile'},source_coverage:options.coverage,portable_catchup:options.catchup}}};
       else if (path.endsWith('/admin/chat')) body = init.method === 'PUT' ? {...JSON.parse(init.body), api_key:undefined,api_key_set:true} : {enabled:false,provider:'openai',base_url:'',model:'',share_context:false,api_key_set:false};
       else if (path.endsWith('/admin/chat/test')) body = {ok:true,message:'Connection successful'};
       else if (path.endsWith('/admin/reindex')) { body = {job_id:'job-123',status:'queued'}; status = 202; }
@@ -186,8 +186,8 @@ async function main() {
   assert.equal(secured.node('access-token').value, '');
   assert.match(b.context.formatResult('wiki-result',{documents:[{path:'page.md',text:'# Useful wiki'}]}),/# Useful wiki/);
   assert.match(b.context.formatResult('query-result',{results:[{metadata:{sourcePath:'brief.md'},snippet:'Evidence',score:0.5}]}),/brief.md.*score 0.5\nEvidence/);
-  b.node('knowledge-restore-button').listeners.click();await flush();await flush();
-  assert.match(b.node('knowledge-sync-result').textContent,/Restore needs a local update/);
+  const catchingUp = browser({catchup:{pending_sources:2,pending_vectors:3}}); await flush();
+  assert.match(catchingUp.node('bootstrap-status').textContent,/Imported knowledge is searchable/);
   b.node('knowledge-share').checked=true;
   b.node('knowledge-save').listeners.click();await flush();
   const preferences = b.requests.find(r=>r.path.endsWith('/knowledge/settings') && r.method==='PUT');

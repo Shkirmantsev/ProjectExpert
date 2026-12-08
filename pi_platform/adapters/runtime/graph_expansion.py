@@ -64,11 +64,27 @@ class ProductionGraphExpansion(GraphExpansionPort):
         self, graph: GraphPort,
         default_edge_types: Sequence[str] = DEFAULT_EDGE_TYPES,
         default_budget: int = DEFAULT_BUDGET,
+        relations_by_entity: Mapping | None = None,
+        entities_by_label: Mapping | None = None,
     ) -> None:
         self._graph = graph
         self._default_edge_types = tuple(default_edge_types)
         self._default_budget = default_budget
         self._expansions = 0
+        self._relations_by_entity = relations_by_entity
+        self._entities_by_label = entities_by_label or {}
+
+    def entity(self, entity_id: str):
+        return self._graph.get_entity(entity_id)
+
+    def ids_named(self, label: str):
+        return self._entities_by_label.get(label, ())
+
+    def relations(self, entity_id: str):
+        """Published edges, preserving the original direction."""
+        if self._relations_by_entity is not None:
+            return self._relations_by_entity.get(entity_id, ())
+        return self._graph.get_relations(entity_id)
 
     def expand(
         self, seeds: Sequence[str], *, hops: int = 1,

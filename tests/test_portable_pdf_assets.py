@@ -29,8 +29,11 @@ class PortablePdfTests(PortableProductionTests):
         def runtime(**kwargs):
             kwargs.update(embedding_alias='hashing', startup_profile='minimal', prefer_real_usearch=False)
             return build_production_retrieval_runtime(**kwargs)
+        # This fixture injects an in-process Docling converter. Worker process
+        # coverage lives in test_pdf_process_sources.
         with patch.dict(os.environ, {'PI_STARTUP_PROFILE': 'production', 'PI_EMBEDDING_MODEL': 'gemma',
-                                    'PI_DOCLING_ENABLED': '1', 'PI_PREPARE_DOCLING': '0', 'PI_DENSE_INDEX': 'usearch'}), patch(
+                                    'PI_DOCLING_ENABLED': '1', 'PI_PREPARE_DOCLING': '0', 'PI_DENSE_INDEX': 'usearch',
+                                    'PI_INDEX_PARALLEL': '0', 'PI_PDF_WORKERS': '1'}), patch(
                 'pi_platform.adapters.pdf.docling_pdf_adapter.build_real_docling_pdf_adapter', parser), patch(
                 'pi_platform.adapters.pdf.runtime_projection.PdfRuntimeProjection',
                 lambda _: lambda body: (body['rawText'],)), patch(

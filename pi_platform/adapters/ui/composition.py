@@ -523,10 +523,13 @@ class RetrievalOnlyOrchestrator(QueryOrchestratorPort):
         project_version: object = None,
     ) -> OrchestrationResult:
         self._calls += 1
-        generation = getattr(self._retrieval, "runtime", None)
-        result = self._retrieval.retrieve(
-            RetrievalQuery(text=query, filters=filters, projectVersion=project_version)
-        )
+        request = RetrievalQuery(text=query, filters=filters, projectVersion=project_version)
+        published = isinstance(self._retrieval, PublishedRetrieval)
+        if published:
+            handle, stale = self._retrieval.pin(requested_version=project_version)
+            result = self._retrieval.retrieve_pinned(handle, stale, request)
+        else:
+            result = self._retrieval.retrieve(request)
         orchestration = OrchestrationResult(
             level=OrchestrationLevel.RETRIEVAL
             if hasattr(OrchestrationLevel, "RETRIEVAL")
@@ -538,14 +541,10 @@ class RetrievalOnlyOrchestrator(QueryOrchestratorPort):
         )
 
         enhanced = self._chat_connection.enhance(orchestration) if self._chat_connection is not None else orchestration
-        if generation is not None:
-            from pi_platform.core.sync.readiness import assert_ready
-            assert_ready(self._retrieval.readiness)
-            if generation is not self._retrieval.runtime:
-                from dataclasses import replace
-                from pi_platform.ports import RuntimeNotReadyError
-                raise RuntimeNotReadyError(replace(self._retrieval.readiness.snapshot(), consistent=False,
-                                                   reason="Retrieval generation changed while generating the answer; retry the question"))
+        if published and (enhanced is not orchestration or self._retrieval.handle is not handle):
+            serving = self._retrieval.serving_version(handle, stale, requested_version=project_version)
+            if serving is not None:
+                enhanced = replace(enhanced, retrieval=replace(result, serving_version=serving))
         return enhanced
 
     def escalate(self, orchestration: OrchestrationResult, *, reason: str) -> OrchestrationResult:
@@ -665,13 +664,29 @@ class PublishedRetrieval:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    @staticmethod
+    def _matches_request(version, requested):
+        if version is None or requested is None:
+            return True
+        if isinstance(requested, str):
+            return requested in (version.project_version, version.active_index_generation)
+        if isinstance(requested, dict):
+            expected = {'gitHead': version.head, 'branch': version.branch,
+                        'workingTreeFingerprint': version.working_tree_fingerprint}
+            return any(key in requested for key in expected) and all(
+                requested[key] == value for key, value in expected.items() if key in requested
+            )
+        return getattr(requested, 'gitHead', None) == version.head
+
     def _check(self, handle, readiness, *, requested_version, stale):
         from pi_platform.ports import RuntimeNotReadyError
         if handle is None:
             raise RuntimeNotReadyError(replace(readiness, consistent=False,
                                                reason=readiness.reason or "No retrieval generation published"))
         if (not self._policy_compatible(handle.version, handle.policy, handle.epoch)
-                or stale and (requested_version is not None or not self._same_checkout(handle.version))):
+                or (handle.version is not None and not self._same_checkout(handle.version))
+                or stale and (handle.version is None or requested_version is not None)
+                or not self._matches_request(handle.version, requested_version)):
             raise RuntimeNotReadyError(replace(readiness, consistent=False,
                                                reason="Published retrieval scope is no longer current"))
 
@@ -684,7 +699,12 @@ class PublishedRetrieval:
 
     def serving_version(self, handle, stale, *, requested_version=None):
         readiness = self.readiness.snapshot()
-        stale = stale or not readiness.consistent or handle is not self.handle
+        current = self.handle
+        if handle is not current and (current is None or current.version is None):
+            from pi_platform.ports import RuntimeNotReadyError
+            raise RuntimeNotReadyError(replace(readiness, consistent=False,
+                                               reason="The published retrieval generation was withdrawn"))
+        stale = stale or not readiness.consistent or handle is not current
         self._check(handle, readiness, requested_version=requested_version, stale=stale)
         version = handle.version
         if version is not None:
@@ -692,11 +712,16 @@ class PublishedRetrieval:
                 'generation': version.active_index_generation,
                 'head': version.head, 'branch': version.branch,
                 'working_tree_fingerprint': version.working_tree_fingerprint, 'stale': stale,
+                **({'partial': True, 'catchup': catchup}
+                   if (catchup := handle.runtime.extra.get('portable_catchup')) else {}),
             }
         return None
 
     def retrieve(self, query):
         handle, stale = self.pin(requested_version=query.projectVersion)
+        return self.retrieve_pinned(handle, stale, query)
+
+    def retrieve_pinned(self, handle, stale, query):
         result = handle.runtime.multi_stage_retrieval.retrieve(query)
         serving = self.serving_version(handle, stale, requested_version=query.projectVersion)
         return replace(result, serving_version=serving) if serving is not None else result
@@ -717,6 +742,7 @@ class PublishedRetrieval:
                 **runtime.multi_stage_retrieval.stats(), **runtime.stage_report(),
                 "source_failures": list(runtime.extra.get("source_failures", ())),
                 "source_coverage": runtime.extra.get("source_coverage", {}),
+                "portable_catchup": runtime.extra.get("portable_catchup"),
                 "indexed_wiki_pages": runtime.extra.get("indexed_wiki_pages", 0),
                 "index_engine": runtime.extra.get("index_engine", "unknown"),
                 "portable_import": runtime.extra.get("portable_import", {}),

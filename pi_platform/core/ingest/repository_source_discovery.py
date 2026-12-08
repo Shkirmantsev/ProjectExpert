@@ -79,6 +79,9 @@ DEFAULT_EXCLUDE_PATTERNS: tuple[str, ...] = (
     "distribution/sbom/**",
     # Generated / vendor directories
     "vendor/**", "third_party/**", "generated/**", ".generated/**",
+    # Wiki navigation and audit change on every curated write. Only pages
+    # are semantic inputs.
+    "project-knowledge/wiki/index.md", "project-knowledge/wiki/log.md",
     # Derived canonical output; authored Wiki remains an intentional input.
     "project-knowledge/chunks/**", "project-knowledge/graph/**",
     "project-knowledge/objects/**", "project-knowledge/manifests/**",

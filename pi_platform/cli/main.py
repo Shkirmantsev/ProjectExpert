@@ -982,6 +982,7 @@ def _build_embedded_mcp_and_a2a(
     service: object,
     readiness: object,
     debug_mode: Optional[bool] = None,
+    refresh_requested=None,
 ) -> tuple[object, object, object, object]:
     """Construct the embedded MCP server, SkillDistributionPlane, A2A adapter, and Agent Card."""
     from ..core.a2a import A2aAdapterCore, A2aFlags, AgentCardBuilder
@@ -1010,6 +1011,8 @@ def _build_embedded_mcp_and_a2a(
         orchestrator=getattr(service, "_orchestrator", None),
         boundary=getattr(service, "_approval", None),
         dependency_research=research,
+        refresh_requested=refresh_requested,
+        materialise=getattr(service, "_materialise", None),
     )
     mcp_server = McpServer(context=mcp_ctx)
 
@@ -1131,6 +1134,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             cache_root=cache_root,
             service=service,
             readiness=readiness,
+            refresh_requested=lambda: monitor.request_refresh(),
         )
     )
     registry = build_flag_registry()
@@ -1181,7 +1185,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     def refresh(_event):
         nonlocal first_refresh
-        summary = _bootstrap_and_index_target(
+        summary = _refresh_served_target(
             target,
             model_alias=getattr(args, "model", None) if first_refresh else None,
             device=getattr(args, "device", None) if first_refresh else None,
@@ -1201,7 +1205,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "refresh-failed", "error": str(exc)}), flush=True)
 
     def execute_admin_job(kind, details):
-        if kind == "reindex":
+        if kind in {"reindex", "knowledge.restore"}:
             try:
                 # Use the monitor's serialized refresh/publication path. A direct
                 # bootstrap here left its baseline stale and scheduled another
@@ -1212,6 +1216,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 if runtime is not None:
                     report = runtime.extra.get('indexing_report')
                     export = runtime.extra.get('portable_export', {'state': 'off'})
+                    if kind == 'knowledge.restore':
+                        return {'state': 'index-updated', 'searchReady': readiness.is_ready(),
+                                'portable_import': runtime.extra.get('portable_import', {})}
                     return {'localIndexReady': readiness.is_ready(),
                         'source_coverage': runtime.extra.get('source_coverage', {}),
                         'source_parse_hits': runtime.extra.get('source_parse_hits', 0),
@@ -1232,8 +1239,6 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 if not isinstance(exc, CandidateIndexingError) and server.refresh_requested is not None:
                     server.refresh_requested()
                 raise
-        elif kind == 'knowledge.restore':
-            return knowledge_sync.restore()
         elif kind == 'knowledge.export':
             return knowledge_sync.export()
         elif kind == 'knowledge.publish':
@@ -1249,8 +1254,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     from ..adapters.orchestration.knowledge_sync import KnowledgeSyncCoordinator
     knowledge_sync = KnowledgeSyncCoordinator(target, cache_root,
-        index=lambda **kw: _bootstrap_and_index_target(target, cache_root=cache_root,
-            service=service, readiness=readiness, **kw), authenticated_operator=bool(server.token), local_operator=not server.token)
+        authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
     monitor = PollingProjectVersionMonitor(
@@ -1289,7 +1293,7 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     )
     from ..core.sync.version_monitor import PollingProjectVersionMonitor, ProjectVersionState
     def refresh(_event):
-        _bootstrap_and_index_target(target, service=service, readiness=readiness, cache_root=cache_root)
+        _refresh_served_target(target, service=service, readiness=readiness, cache_root=cache_root)
         active = service._retrieval.version
         if active is not None:
             return ProjectVersionState(active.head, active.branch, active.working_tree_fingerprint)
@@ -1301,14 +1305,9 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
         debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
     )
     if auto_hydrate:
-        try:
-            monitor.poll_once()
-        except Exception as exc:
-            failed(exc)
+        monitor.start()
     else:
         readiness.record_failure("Automatic hydrate disabled; no active runtime published")
-    if auto_hydrate:
-        monitor.start()
     debug_flag = True if getattr(args, "debug", False) else None
     mcp_server, skill_plane, a2a_adapter, agent_card = (
         _build_embedded_mcp_and_a2a(
@@ -1317,6 +1316,7 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
             service=service,
             readiness=readiness,
             debug_mode=debug_flag,
+            refresh_requested=monitor.request_refresh if auto_hydrate else None,
         )
     )
     transport = getattr(args, "transport", "stdio")
@@ -2331,6 +2331,33 @@ def _local_hf_snapshot(model_id: str) -> Optional[Path]:
         return snapshot if snapshot.is_dir() else None
 
 
+def _refresh_served_target(target, *, service, readiness, cache_root, **selection):
+    """Make compatible Git evidence available before computing a cold delta."""
+    from ..core.orchestration.repository_indexing import RestoreRequiresReindex
+
+    handle = service._retrieval.handle
+    same_checkout = handle is not None and service._retrieval._same_checkout(handle.version)
+    if (not same_checkout and os.environ.get('PI_INDEX_ENGINE', 'resumable') == 'resumable'
+            and (target / 'project-knowledge/manifests/portable-v2.json').is_file()):
+        try:
+            restored = _bootstrap_and_index_target(target, service=service, readiness=readiness,
+                cache_root=cache_root, restore_only=True, restore_partial=True, **selection)
+        except RestoreRequiresReindex:
+            pass
+        else:
+            runtime = service._retrieval.runtime
+            if runtime.extra['portable_catchup'] is None:
+                # A complete import needs only to activate the selected managed
+                # endpoint. Rebuilding the candidate would reopen the same corpus.
+                from ..adapters.orchestration.managed_runtime import apply_selection
+                execution = apply_selection(cache_root, restored['active_model'], restored['device'])
+                if execution is not None:
+                    runtime.extra['managed_execution'] = execution
+                return restored
+    return _bootstrap_and_index_target(target, service=service, readiness=readiness,
+                                       cache_root=cache_root, **selection)
+
+
 def _bootstrap_and_index_target(
     target: Path,
     *,
@@ -2340,6 +2367,7 @@ def _bootstrap_and_index_target(
     readiness=None,
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
+    restore_partial: bool = False,
 ) -> dict:
     """Serialize a complete candidate build and fail closed until publication."""
     import hashlib
@@ -2361,13 +2389,14 @@ def _bootstrap_and_index_target(
             readiness.begin_refresh()
         persist_readiness(cache_root, readiness)
         project_id = "proj-" + hashlib.sha256(str(target).lower().encode()).hexdigest()[:32]
+        result = None
         try:
             with ProjectLock(project_id, root=cache_root / "locks").acquire():
                 from ..core.sync.workspace_sync_contract import WorkspaceSyncFence
                 with WorkspaceSyncFence(target).lease() as workspace:
                     result = _bootstrap_and_index_target_locked(
                         target, model_alias=model_alias, device=device,
-                        service=service, readiness=readiness, cache_root=cache_root, restore_only=restore_only,
+                        service=service, readiness=readiness, cache_root=cache_root, restore_only=restore_only, restore_partial=restore_partial,
                     )
                     if workspace is not None:
                         from ..core.runtime.runtime_checkpoint import atomic_json
@@ -2389,7 +2418,8 @@ def _bootstrap_and_index_target(
                 configuration_changed = readiness.configuration_epoch != configuration_epoch
                 if configuration_changed:
                     readiness.record_failure("Operator configuration changed during indexing; refresh queued")
-                readiness.end_refresh()
+                if configuration_changed or not (result and result.get("portable_catchup")):
+                    readiness.end_refresh()
                 persist_readiness(cache_root, readiness)
                 if configuration_changed and sys.exc_info()[0] is None:
                     raise RuntimeError("Operator configuration changed during indexing; refresh queued")
@@ -2404,6 +2434,7 @@ def _bootstrap_and_index_target_locked(
     readiness=None,
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
+    restore_partial: bool = False,
 ) -> dict:
     """Execute the full target bootstrap: settings → hydrate/reconcile →
     incremental source discovery → retrieval runtime composition →
@@ -2475,7 +2506,8 @@ def _bootstrap_and_index_target_locked(
     save_retrieval_settings(settings, target)
 
     from ..adapters.orchestration.managed_runtime import apply_selection
-    managed_execution = apply_selection(cache_root, initial_config.embedding_model, initial_config.embedding_device)
+    managed_execution = None if restore_partial else apply_selection(
+        cache_root, initial_config.embedding_model, initial_config.embedding_device)
 
     from ..core.sync.version_monitor import retrieval_policy_identity
     published_policy = retrieval_policy_identity(target, cache_root)
@@ -2504,7 +2536,7 @@ def _bootstrap_and_index_target_locked(
     try:
         runtime = index_repository(
             target=target, cache_root=cache_root, inventory=merged_inv,
-            previous_inventory=prev_inv, settings=settings, restore_only=restore_only,
+            previous_inventory=prev_inv, settings=settings, restore_only=restore_only, restore_partial=restore_partial,
             previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
             cli_overrides={
                 **operator_overrides,
@@ -2519,6 +2551,8 @@ def _bootstrap_and_index_target_locked(
             # never re-read here and accidentally swallow a later source edit.
             exc.candidate_state = before
         raise
+    runtime.extra['reconciled_stale_ids'] = tuple(sorted(set(hydrate_report.stale_fact_ids)
+        | set(transient_readiness._reconcile_report.stale_fact_ids)))
     if managed_execution is not None:
         runtime.extra["managed_execution"] = managed_execution
     merged_inv = runtime.extra.get("source_inventory", merged_inv)
@@ -2550,7 +2584,14 @@ def _bootstrap_and_index_target_locked(
         source_ids=source_ids,
         content_hashes=source_hashes,
     )
+    catchup = runtime.extra.get("portable_catchup")
     gen_id = runtime.extra.get("source_generation") or f"gen-{runtime.embedding_profile_hash[:12]}-{source_snap.snapshot_hash[:12]}"
+    if catchup:
+        # A text-only import can have zero ANN vectors. Identify the served
+        # lexical and graph corpus independently of that empty ANN generation.
+        gen_id = "import-" + compute_snapshot_hash((
+            gen_id, manifest_snap.snapshot_hash, source_snap.snapshot_hash, runtime.embedding_profile_hash,
+        ))
     active_ver = PersistedActiveVersion(
         project_version=head,
         branch=before.branch,
@@ -2583,7 +2624,7 @@ def _bootstrap_and_index_target_locked(
     from ..core.control.retrieval_settings import PRODUCTION_ALIASES
     active_alias = effective.get("embedding_model")
     settings = _dc_replace(
-        load_retrieval_settings(target), bootstrap_state="ready",
+        load_retrieval_settings(target), bootstrap_state="indexing" if catchup else "ready",
         **({"embedding_model_alias": active_alias} if active_alias in PRODUCTION_ALIASES else {}),
         **({"device": effective["embedding_device"]} if "embedding_device" in effective else {}),
         **({"document_processing_enabled": effective["docling_enabled"]} if "docling_enabled" in effective else {}),
@@ -2681,7 +2722,8 @@ def _bootstrap_and_index_target_locked(
         "source_failures": runtime.extra.get("source_failures", []),
         "source_coverage": runtime.extra.get("source_coverage", {}),
         "dense_generation_loaded": runtime.extra.get("dense_generation_loaded", False),
-        "ready": True,
+        "portable_catchup": catchup,
+        "ready": catchup is None,
         "bootstrap_state": settings.bootstrap_state,
     }
 

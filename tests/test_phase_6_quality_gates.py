@@ -235,20 +235,13 @@ class IntegrationQualityGateTests(unittest.TestCase):
             ))
         self.assertIn("version-incompatible", str(cm.exception).lower())
 
-    def test_stale_conflict_handling_returns_empty_for_unknown(self):
-        """Stale / conflict: missing evidence is reported as missing,
-        never invented.
-        """
+    def test_stale_and_conflict_tools_report_unavailable_without_a_published_generation(self):
         server = McpServer(context=_ready_context())
-        result = _run(server.call_tool(
-            "project.get_conflicts", {},
-        ))
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["conflicts"], [])
-        result = _run(server.call_tool(
-            "project.get_stale_knowledge", {},
-        ))
-        self.assertEqual(result["stale_fact_ids"], [])
+        for name in ("project.get_conflicts", "project.get_stale_knowledge"):
+            with self.subTest(tool=name):
+                result = _run(server.call_tool(name, {}))
+                self.assertFalse(result["ok"])
+                self.assertIn("Published project evidence is unavailable", result["error"]["message"])
 
     def test_security_filter_blocks_unauthorised_writes(self):
         """Security filter: write tools reject forged / missing tokens."""

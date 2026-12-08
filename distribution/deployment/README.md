@@ -625,7 +625,9 @@ Release kit images contain Linux amd64 and Windows amd64 helper binaries and `wo
 ## Liveness and indexing readiness
 
 `start.sh` / `start.ps1` waits for `/health`, then returns while the background
-indexer continues. `/health/ready` retains the consistency gate. Use
+indexer continues. ProjectExpert can use compatible Git knowledge for UI and
+MCP searches while missing inputs are indexed. `/health/ready` retains the
+full-index consistency gate. Use
 `bash ./wait-ready.sh` or `.\wait-ready.ps1` when a complete retrieval index is
 required before continuing. A live process with failed indexing stays live;
 inspect `/api/v1/indexing-status` and logs for indexing failures.

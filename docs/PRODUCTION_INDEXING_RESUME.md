@@ -43,6 +43,21 @@ and update times. Counts follow committed sources/vector batches, exact rows
 and completed graph shards. No unmeasured ETA is presented. Source admission
 reports bounded CPU workers and estimated queued memory through runtime metadata.
 
+## Import and live retrieval
+
+The ordinary serving lifecycle uses a portable snapshot from the current
+checkout when opening the local index. On a cold start it can publish compatible
+parsed text and saved vectors before reconciling missing inputs. It uses exact
+and keyword search when no compatible vectors are ready. The UI and MCP expose
+pending coverage, and a later same-checkout refresh keeps the compatible published
+generation readable. Checkout and retrieval-policy changes still fence evidence.
+
+The browser uses **Update local index** for both a Git import and an ordinary
+refresh. The existing administrative restore endpoint uses that same queue.
+The explicit `canonical restore-only` CLI operation still requires full
+coverage and performs no additional indexing. A partial imported generation
+cannot replace the safe Git snapshot through export.
+
 ## Durable boundaries
 
 `indexing-state.sqlite` stores immutable canonical payloads, source summaries,

@@ -66,15 +66,6 @@ function formatAutomaticExport(report) {
 function formatResult(targetId, result) {
   if (targetId === 'knowledge-sync-result' && result && typeof result === 'object') {
     var report = result.result || result;
-    if (report.state === 'requires-reindex') {
-      return 'Restore needs a local update.\n' + (report.importedSources || 0) +
-        ' sources imported. No source parsing or new embeddings were run. Choose Update local index to complete missing work.';
-    }
-    if (report.state === 'portable-restored') {
-      var restored = report.portable_import || report;
-      return 'Knowledge restored. Local search is ready.\n' + (restored.importedSources || 0) +
-        ' sources imported · ' + (restored.importedVectors || 0) + ' embeddings restored.';
-    }
     if (report.state === 'no-exportable-sources') {
       return 'No independently safe export context is available.\nLocal search and MCP keep the complete context. Update the local index after enabling sharing.' +
         (report.cleanupRequired ? '\nPreviously generated files need owner-reviewed cleanup before sharing.' : '');
@@ -263,6 +254,12 @@ document.addEventListener("DOMContentLoaded", function () {
     var hydration = status.hydration || {};
     var sourceStage = (progress.stages || []).find(function (stage) { return stage.stage === 'sources'; });
     var coverage = retrieval.source_coverage || {};
+    if (retrieval.portable_catchup) {
+      var pending = retrieval.portable_catchup;
+      var activity = hydration.in_progress ? 'Updating the index' : 'Full index update pending';
+      return 'Imported knowledge is searchable. ' + activity + ' · ' +
+        pending.pending_sources + ' sources and ' + pending.pending_vectors + ' imported embeddings pending.';
+    }
     if (status.ready) {
       var wikiCount = retrieval.indexed_wiki_pages || 0;
       return coverage.skipped
@@ -413,7 +410,7 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
   function knowledgeAction(operation, payload) {
-    var buttons = ['knowledge-restore-button', 'admin-reindex-button', 'knowledge-export-button', 'knowledge-publish-button'];
+    var buttons = ['admin-reindex-button', 'knowledge-export-button', 'knowledge-publish-button'];
     buttons.forEach(function (id) { document.getElementById(id).disabled = true; });
     var output = document.getElementById('knowledge-sync-result');
     output.setAttribute('aria-busy', 'true');
@@ -429,12 +426,10 @@ document.addEventListener("DOMContentLoaded", function () {
       document.getElementById('knowledge-vectors').checked = settings.include_vectors;
     }).catch(function (error) { show('knowledge-sync-result', error.message); });
   }
-  if (document.getElementById('knowledge-restore-button')) {
+  if (document.getElementById('knowledge-export-button')) {
     reloadProtected.push(loadKnowledgeSettings);
-    ['restore', 'export'].forEach(function (operation) {
-      document.getElementById('knowledge-' + operation + '-button').addEventListener('click', function () {
-        knowledgeAction(operation);
-      });
+    document.getElementById('knowledge-export-button').addEventListener('click', function () {
+      knowledgeAction('export');
     });
     document.getElementById('knowledge-save').addEventListener('click', function () {
       run('knowledge-sync-result', function () {

@@ -357,6 +357,7 @@ def build_hybrid_retrieval(
     hybrid_retrieval: HybridRetrievalPort | None = None,
     embedding_model: EmbeddingModelPort | None = None,
     chunk_catalog: Mapping[str, RetrievalHit] | None = None,
+    lexical_fallback: bool = False,
 ) -> HybridRetrievalPort:
     """Return the production :class:`HybridRetrievalPort`.
 
@@ -372,8 +373,13 @@ def build_hybrid_retrieval(
     def _dense_query(text: str, top_k: int) -> Sequence[RetrievalHit]:
         if embedding_model is None:
             return ()
-        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
-        vector = embedding_model.embed_request(EmbeddingRequest(text=text, role=EmbeddingRole.QUERY))
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError, EmbeddingRequest, EmbeddingRole
+        try:
+            vector = embedding_model.embed_request(EmbeddingRequest(text=text, role=EmbeddingRole.QUERY))
+        except EmbeddingEndpointError:
+            if lexical_fallback:
+                return ()
+            raise
         hits = []
         for hit in dense_index.query(vector, top_k=top_k):
             base = (chunk_catalog or {}).get(hit.chunkId)

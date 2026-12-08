@@ -2,6 +2,10 @@
 from copy import deepcopy
 
 _TEXT = {'type': 'string'}
+_EVIDENCE_OPTIONS = {
+    'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 25},
+    'project_version': {'type': ['object', 'string', 'null']},
+}
 _VERSION = {'type': ['object', 'string', 'null'], 'description': 'Optional requested project version.'}
 _SEARCH = {
     'text': {**_TEXT, 'description': 'Natural-language query or exact symbol to retrieve.'},
@@ -25,7 +29,7 @@ _CONTRACTS = {
     'get_component': ({'component_uri': _TEXT, 'project_version': _VERSION}, ['component_uri']),
     'get_requirement': ({'requirement_id': _TEXT, 'project_version': _VERSION}, ['requirement_id']),
     'get_spec': ({'spec_id': _TEXT, 'project_version': _VERSION}, ['spec_id']),
-    'get_architecture': ({}, []),
+    'get_architecture': ({'section': _TEXT, **_EVIDENCE_OPTIONS}, []),
     'get_dependency': ({k: _TEXT for k in ('group', 'artifact', 'version')}, ['group', 'artifact', 'version']),
     'dependency_tree': ({
         'ecosystem': {**_TEXT, 'enum': ['python', 'java', 'node'],
@@ -61,15 +65,15 @@ _CONTRACTS = {
         'version': {**_TEXT, 'description': 'The exact version.'},
         'source_id': {**_TEXT, 'description': 'The approved registry identity, e.g. "pypi".'},
     }, ['ecosystem', 'name', 'version', 'source_id']),
-    'find_implementation': ({'requirement_id': _TEXT}, []),
-    'trace_requirement': ({'requirement_id': _TEXT}, []),
-    'find_references': ({'symbol': _TEXT}, []),
-    'get_project_version': ({}, []),
-    'get_conflicts': ({}, []),
-    'get_stale_knowledge': ({}, []),
+    'find_implementation': ({'requirement_id': _TEXT, 'symbol': _TEXT, **_EVIDENCE_OPTIONS}, []),
+    'trace_requirement': ({'requirement_id': _TEXT, **_EVIDENCE_OPTIONS}, ['requirement_id']),
+    'find_references': ({'symbol': _TEXT, 'scope': _TEXT, **_EVIDENCE_OPTIONS}, ['symbol']),
+    'get_project_version': ({'project_version': _VERSION}, []),
+    'get_conflicts': (_EVIDENCE_OPTIONS, []),
+    'get_stale_knowledge': (_EVIDENCE_OPTIONS, []),
     'build_task_context': ({'goal': _TEXT, 'budget_tokens': {'type': 'integer', 'minimum': 1, 'default': 4000}, 'requirement_id': _TEXT}, ['goal']),
-    'materialize_knowledge': ({'approval_id': _TEXT, 'repo_root': _TEXT, 'cache_root': _TEXT, 'change_ids': {'type':'array', 'items':_TEXT}}, ['approval_id']),
-    'refresh_sources': ({'approval_id': _TEXT, 'repo_root': _TEXT}, ['approval_id']),
+    'materialize_knowledge': ({'approval_id': _TEXT, 'staging_id': _TEXT}, ['approval_id', 'staging_id']),
+    'refresh_sources': ({'approval_id': _TEXT}, ['approval_id']),
     'describe_capabilities': ({}, []),
     'get_retrieval_trace': ({'trace_id': _TEXT}, ['trace_id']),
     'wiki_list_pages': ({}, []),

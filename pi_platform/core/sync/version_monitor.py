@@ -167,15 +167,15 @@ def _project_ref(root, managed):
         branch = str(vcs.get("branch") or "")
     elif (root / ".git").exists():
         result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=False,
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True, encoding="utf-8", errors="surrogateescape", check=False,
         )
         if result.returncode:
             raise RuntimeError(f"Cannot read target Git HEAD: {result.stderr.strip()}")
         head = result.stdout.strip()
         result = subprocess.run(
-            ["git", "-C", str(root), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            capture_output=True, text=True, check=False,
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, encoding="utf-8", errors="surrogateescape", check=False,
         )
         branch = result.stdout.strip() if result.returncode == 0 else "HEAD"
     return head, branch

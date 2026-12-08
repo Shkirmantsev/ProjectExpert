@@ -84,12 +84,9 @@
         <div id="knowledge-sync-result" class="operation-result" role="status" aria-live="polite"></div>
         <button id="knowledge-publish-button" type="button" hidden>Write reviewed Git files</button>
         <details>
-          <summary>Restore or share via Git</summary>
+          <summary>Share knowledge via Git</summary>
+          <p class="hint">A compatible Git snapshot is reused automatically at startup and when you update the local index.</p>
           <div class="tool-grid">
-            <div>
-              <button id="knowledge-restore-button" type="button" class="secondary">Restore from Git</button>
-              <p class="hint">Reuse a compatible snapshot from your current checkout. Run a local update if any sources or embeddings are missing.</p>
-            </div>
             <div>
               <button id="knowledge-export-button" type="button" class="secondary">Preview Git export</button>
               <p class="hint">Review the files before writing them. Commit and push separately when ready.</p>
