@@ -121,7 +121,8 @@ function Use-DocumentPool($Pool) {
 
 function Remove-InactiveDocumentWorkers($Pool) {
     if (-not $Pool -or -not $Pool.vulkan -or $Pool.vulkan -eq 'primary' -or $Pool.nativeVulkanEndpoint) {
-        Stop-OwnedNativeRuntime $poolCache
+        try { Stop-OwnedNativeRuntime $poolCache }
+        catch { Write-Warning 'The inactive native document worker could not be retired.' }
     }
     if (Test-Path -LiteralPath $poolMarker) {
         $services = @('embedding-cpu','embedding-cuda')
@@ -132,11 +133,21 @@ function Remove-InactiveDocumentWorkers($Pool) {
                 Invoke-WorkspaceCompose --env-file deployment.env @cleanup stop @unneeded | Out-Host
                 if ($LASTEXITCODE -ne 0) { throw 'Optional worker stop failed' }
             } catch {
-                Write-Warning 'An inactive optional container could not be retired.'
-                return
+                Write-Warning 'An inactive optional container could not be retired. Retry with platform-stop if needed.'
             }
         }
         if (-not $Pool) { Remove-Item -LiteralPath $poolMarker }
+    }
+}
+
+function Start-DocumentWorkers($Pool, [string[]]$Files) {
+    if ($Pool.workers.Count -eq 0) { return }
+    try {
+        $workers = @($Pool.workers)
+        Invoke-WorkspaceCompose --env-file deployment.env @Files up -d --pull never @workers | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Optional worker startup failed' }
+    } catch {
+        Write-Warning 'At least one optional document worker did not start. Continuing with the primary.'
     }
 }
 
@@ -284,12 +295,13 @@ $candidatePath = $null
 $activated = $false
 $previousNative = $null
 $previousPlan = $null
+$previousPool = $null
 $poolCache = Join-Path $PSScriptRoot 'accelerator/pool-vulkan'
 $poolMarker = Join-Path $PSScriptRoot 'accelerator/embedding-pool.active'
 $newPool = $null
 Push-Location $PSScriptRoot
 try {
-    foreach ($name in @('PLAN','CPU','CUDA','VULKAN','VULKAN_MAIN_KEY')) {
+    foreach ($name in @('PLAN','CPU','CUDA','VULKAN','VULKAN_MAIN_KEY','CUDA_DEVICE','VULKAN_DEVICE','THREADS','PRIMARY_FIT')) {
         [Environment]::SetEnvironmentVariable("PI_EMBED_POOL_$name", $null, 'Process')
     }
     $env:PI_LLAMA_PORT = Get-WorkspaceValue 'PI_LLAMA_PORT'
@@ -390,6 +402,9 @@ try {
     $canCalibrate = $LASTEXITCODE -eq 0 -and -not $running
     if ($running -and (Test-Path -LiteralPath $planPath)) {
         $previousPlan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
+        if ($previousPlan.PSObject.Properties['documentPool']) {
+            $previousPool = $previousPlan.documentPool
+        }
     }
     $containerEvidence = Join-Path $cache 'container-probe.json'
     if (Test-Path -LiteralPath $containerEvidence) { Remove-Item -LiteralPath $containerEvidence }
@@ -492,15 +507,7 @@ try {
         if ($newPool) {
             $files += @(Use-DocumentPool $newPool)
             [IO.File]::WriteAllText($poolMarker, '')
-            if ($newPool.workers.Count -gt 0) {
-                try {
-                    $workers = @($newPool.workers)
-                    Invoke-WorkspaceCompose --env-file deployment.env @files up -d --pull never @workers | Out-Host
-                    if ($LASTEXITCODE -ne 0) { throw 'Optional worker startup failed' }
-                } catch {
-                    Write-Warning 'At least one optional document worker did not start. Continuing with the primary.'
-                }
-            }
+            Start-DocumentWorkers $newPool $files
         }
     }
     $startupFailed = $false
@@ -512,9 +519,17 @@ try {
     }
     if ($startupFailed -and $previousPlan) {
         Write-Warning 'Replacement startup failed. Reapplying the last active embedding plan.'
+        # Keep workers still referenced by the previous plan, including its
+        # owned native Vulkan process. Retire only candidate-exclusive routes.
+        if ($newPool) {
+            Remove-InactiveDocumentWorkers $previousPool
+            $newPool = $null
+        }
         $restoreFiles = @('-f', 'compose.yaml') + @(Use-AcceleratorPlan $previousPlan)
-        if ($previousPlan.PSObject.Properties['documentPool'] -and $previousPlan.documentPool) {
-            $restoreFiles += @(Use-DocumentPool $previousPlan.documentPool)
+        if ($previousPool) {
+            $restoreFiles += @(Use-DocumentPool $previousPool)
+            [IO.File]::WriteAllText($poolMarker, '')
+            Start-DocumentWorkers $previousPool $restoreFiles
         }
         Invoke-WorkspaceCompose --env-file deployment.env @restoreFiles @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Replacement failed and the previous embedding plan could not be reapplied' }
@@ -531,7 +546,10 @@ try {
             schemaVersion=2;requestedBackend=$requestedBackend;selectedBackend='cpu';
             rejections=@(@{backend='cuda';reason_code='container_start_failed'})}
         $files = @('-f','compose.yaml','-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
-        $newPool = $null
+        if ($newPool) {
+            Remove-InactiveDocumentWorkers $null
+            $newPool = $null
+        }
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         $startupFailed = ($LASTEXITCODE -ne 0)
     }
@@ -545,8 +563,8 @@ try {
     }
     Remove-InactiveDocumentWorkers $newPool
 } finally {
-    if (-not $activated -and $newPool -and -not $previousPlan) {
-        try { Remove-InactiveDocumentWorkers $null }
+    if (-not $activated -and $newPool) {
+        try { Remove-InactiveDocumentWorkers $previousPool }
         catch { Write-Warning 'Candidate document workers could not be retired. Inspect their ownership before retrying.' }
     }
     if ($candidatePath) {

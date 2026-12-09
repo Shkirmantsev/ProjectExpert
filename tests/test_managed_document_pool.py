@@ -59,6 +59,27 @@ class ManagedDocumentPoolTests(unittest.TestCase):
         self.assertEqual(status['backend'], 'cpu')
         self.assertEqual(calls, [('GET', None), ('PUT', {'device': 'none', 'fit_target': 192})])
 
+    def test_ui_auto_uses_valid_fit_when_launcher_fit_is_malformed(self):
+        from pi_platform.adapters.orchestration.managed_runtime import apply_selection
+
+        def controller(method, body=None):
+            state = dict(ready=True, generation='managed', backend='cuda', device='CUDA0',
+                         devices='  CUDA0: NVIDIA GeForce')
+            if method == 'PUT':
+                self.assertEqual(body['device'], 'CUDA0')
+                self.assertTrue(192 <= body['fit_target'] <= 512)
+            return state
+
+        env = {'PI_EMBED_POOL_PLAN': 'linux:cuda:CUDA0:', 'PI_INFERENCE_BACKEND': 'cuda',
+               'PI_GPU_DEVICE': 'CUDA0', 'PI_RUNTIME_CONTROL_URL': 'http://fixture'}
+        for value in ('bad-fit', '9999'):
+            with self.subTest(value=value), TemporaryDirectory() as root, patch.dict(
+                os.environ, dict(env, PI_EMBED_POOL_PRIMARY_FIT=value), clear=True,
+            ):
+                status = apply_selection(Path(root), 'gemma', 'auto', transport=controller,
+                                         measure=lambda: self.fail('unexpected second query calibration'))
+            self.assertEqual(status['backend'], 'cuda')
+
     def test_small_document_updates_never_time_the_optional_workers(self):
         from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool
         from tests.test_multi_endpoint_embedding_model import MultiEndpointTests
@@ -73,6 +94,105 @@ class ManagedDocumentPoolTests(unittest.TestCase):
         self.assertEqual(len(result), 100)
         self.assertEqual(len(fixture.models[0].embed_request_calls), 100)
         self.assertEqual(fixture.models[1].embed_request_calls, [])
+
+    def test_selected_single_worker_falls_back_on_invalid_vectors_or_identity_change(self):
+        from dataclasses import replace
+        from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool, _ADMISSION_CACHE
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+        from tests.test_multi_endpoint_embedding_model import MultiEndpointTests
+
+        for failure in ('vector', 'identity'):
+            with self.subTest(failure=failure), patch.dict(_ADMISSION_CACHE, clear=True):
+                fixture = MultiEndpointTests()
+                fixture.setUp()
+                primary, worker = fixture.models
+                baseline, candidate = fixture.endpoints
+                calls = iter([candidate.identity_probe()] * 2 + [('replaced', 'pinned-model')])
+                if failure == 'identity':
+                    candidate = replace(candidate, identity_probe=lambda: next(calls))
+                model = ManagedDocumentPool(primary, (baseline, candidate))
+                signature = tuple(endpoint.signature() for endpoint in model.endpoints)
+                _ADMISSION_CACHE[signature] = ((candidate.name,), None)
+                requests = [EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT) for i in range(70)]
+                invalid = [[0.] * primary.dimension()] * len(requests)
+                output = invalid if failure == 'vector' else worker.embed_requests(requests)
+                with patch.object(worker, 'embed_requests', return_value=output):
+                    vectors = model.embed_requests(requests)
+                self.assertEqual(primary.embed_request_calls, requests)
+                self.assertEqual(vectors, [primary._deterministic_vector(req.text) for req in requests])
+                self.assertEqual(model.status['state'], 'fallback')
+                self.assertNotIn(signature, _ADMISSION_CACHE)
+
+    def test_invalid_optional_benchmark_arguments_keep_primary(self):
+        from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool, _ADMISSION_CACHE
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+        from tests.test_multi_endpoint_embedding_model import MultiEndpointTests
+
+        fixture = MultiEndpointTests()
+        fixture.setUp()
+        primary = fixture.models[0]
+        model = ManagedDocumentPool(primary, fixture.endpoints)
+        requests = [EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT) for i in range(192)]
+        with patch.dict(_ADMISSION_CACHE, clear=True), patch.object(model, 'measure', side_effect=ValueError('limits')):
+            for _ in range(6):
+                result = model.embed_requests(requests)
+            self.assertFalse(_ADMISSION_CACHE)
+        self.assertEqual(len(result), len(requests))
+        self.assertEqual(model.status['state'], 'fallback')
+
+    def test_partial_calibration_is_not_reused_by_the_next_job(self):
+        from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool, _ADMISSION_CACHE
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingRequest, EmbeddingRole
+        from tests.test_multi_endpoint_embedding_model import MultiEndpointTests
+
+        fixture = MultiEndpointTests()
+        fixture.setUp()
+        primary, optional = fixture.models
+        candidate = fixture.endpoints[1].name
+        requests = [EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT) for i in range(192)]
+        with patch.dict(_ADMISSION_CACHE, clear=True):
+            for rate, selected in (({'0': (1.,)*3}, '0'), ({'0': (1.,)*3, candidate: (2.,)*3}, candidate)):
+                pool = ManagedDocumentPool(primary, fixture.endpoints)
+                with patch.object(pool, 'measure', return_value=((selected,), None, {'standalone_per_second': rate})):
+                    for _ in range(6):
+                        pool.embed_requests(requests)
+            self.assertEqual(optional.embed_request_calls, requests)
+            self.assertEqual(pool.status['devices'], [candidate])
+
+    def test_managed_identity_probe_reads_the_current_model_alias(self):
+        from pi_platform.adapters.retrieval.managed_document_pool import configured_document_model
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingModelError
+
+        env = {'PI_EMBED_POOL_PLAN': 'fixture', 'PI_INFERENCE_BACKEND': 'cpu',
+               'PI_EMBED_POOL_CPU': 'primary', 'PI_EMBED_POOL_CUDA': 'http://embedding-cuda:8769'}
+        with patch.dict(os.environ, env, clear=True):
+            primary = LlamaCppEmbeddingModel()
+            pool = configured_document_model(primary)
+            worker = pool.endpoints[1]
+            with patch.object(worker.model, '_request', side_effect=[
+                {'data': [{'id': primary.runtime_alias}]},
+                {'data': [{'id': 'replacement-model'}]},
+            ]):
+                self.assertEqual(worker.identity_probe()[1], primary.runtime_alias)
+                with self.assertRaises(EmbeddingModelError):
+                    worker.identity_probe()
+
+    def test_ui_ignores_pool_status_for_a_previous_indexing_job(self):
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import SqliteIngestionCache
+        from pi_platform.adapters.ui.composition import PublishedRetrieval
+
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            state = root / 'ingestion.sqlite'
+            SqliteIngestionCache(state, generation='old').close()
+            SqliteIngestionCache(state, generation='active').close()
+            retrieval = PublishedRetrieval(None, indexing_state_path=state)
+            pool_status = {'state': 'active', 'devices': ['cpu', 'cuda', 'vulkan']}
+            status_path = root / 'document-pool.json'
+            status_path.write_text(json.dumps({**pool_status, 'job_id': 'old'}), encoding='utf-8')
+            self.assertNotIn('execution', retrieval.stats())
+            status_path.write_text(json.dumps({**pool_status, 'job_id': 'active'}), encoding='utf-8')
+            self.assertEqual(retrieval.stats()['execution']['mode'], 'Multi-device')
 
     @unittest.skipUnless(os.name != 'nt' and shutil.which('docker'), 'Compose render fixture')
     def test_auxiliary_linux_and_native_windows_topologies_are_optional(self):
@@ -131,6 +251,10 @@ elif '--evidence-b64' in args:
     backend = evidence['candidates'][0]['backend']
     device = {'cuda':'CUDA0', 'vulkan':'Vulkan0', 'cpu':''}[backend]
     print(json.dumps(dict(ok=True, backend=backend, device=device, fit_target_mib=192), indent=2))
+elif 'up' in args and 'embedding-vulkan' in args and os.environ.get('FAIL_POOL') == '1':
+    sys.exit(7)
+elif 'down' in args and os.environ.get('FAIL_DOWN') == '1':
+    sys.exit(8)
 elif 'benchmark' in args:
     print(json.dumps({'median_ms': 10 if 'compose.cuda.yaml' in args else 20}, indent=2))
 """, encoding='utf-8')
@@ -151,3 +275,26 @@ elif 'benchmark' in args:
             self.assertEqual(workers['PI_EMBED_POOL_CUDA'], 'primary')
             self.assertEqual(workers['PI_EMBED_POOL_VULKAN_DEVICE'], 'Vulkan1')
             self.assertEqual(commands[-1][1]['PI_EMBED_POOL_VULKAN'], 'http://embedding-vulkan:8769')
+
+            marker = kit / 'accelerator' / 'embedding-pool.active'
+            self.assertTrue(marker.exists())
+            for model in ('gemma', 'gemma-torch'):
+                with self.subTest(model=model):
+                    marker.touch()
+                    down_env = dict(env, PI_EMBEDDING_MODEL=model)
+                    result = subprocess.run(['bash', str(kit / 'compose.sh'), 'down'],
+                                            env=dict(down_env, FAIL_DOWN='1'), capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 8)
+                    self.assertTrue(marker.exists())
+                    result = subprocess.run(['bash', str(kit / 'compose.sh'), 'down'],
+                                            env=down_env, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(marker.exists())
+            calls.unlink()
+            result = subprocess.run(['bash', str(kit / 'compose.sh'), 'up', '-d'],
+                                    env=dict(env, FAIL_POOL='1'), capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists())
+            commands = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertTrue(any('stop' in args and 'embedding-vulkan' in args for args, _ in commands))
+            self.assertEqual(commands[-1][1]['PI_EMBED_POOL_PLAN'], '')

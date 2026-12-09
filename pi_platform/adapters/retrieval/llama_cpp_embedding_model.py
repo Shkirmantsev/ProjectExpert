@@ -198,15 +198,16 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
 
     # -- capabilities ------------------------------------------------------
 
-    def _load_runtime_identity(self) -> frozenset[str]:
+    def _load_runtime_identity(self, *, refresh=False) -> frozenset[str]:
         """Read the runtime's advertised model identity and modalities.
 
         The result is cached for the lifetime of the adapter: the runtime is
         a supervised child whose identity cannot change without a restart,
-        and a probe per request would double the request cost.
+        and a probe per request would double the request cost. The managed
+        document scheduler can explicitly revalidate an optional route.
         """
 
-        if self._modalities is not None:
+        if self._modalities is not None and not refresh:
             return self._modalities
         models = self._request("/v1/models")
         try:
@@ -242,10 +243,10 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
         self._modalities = frozenset(modalities)
         return self._modalities
 
-    def capabilities(self) -> dict:
+    def capabilities(self, *, refresh=False) -> dict:
         """Return the runtime identity and the modalities it advertises."""
 
-        modalities = self._load_runtime_identity()
+        modalities = self._load_runtime_identity(refresh=refresh)
         return {
             "model_id": self._runtime_model_id,
             "model_sha256": GEMMA_SHA256,

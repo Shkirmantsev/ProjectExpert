@@ -13,7 +13,8 @@ from pi_platform.ports.retrieval.embedding_model import (
 
 from .llama_cpp_embedding_model import LlamaCppEmbeddingModel
 from .multi_endpoint_embedding_model import (
-    EmbeddingEndpoint, MultiEndpointEmbeddingModel, benchmark_document_endpoints,
+    EmbeddingEndpoint, MultiEndpointEmbeddingModel, _check_cancellation, _vectors,
+    _verify_identity, benchmark_document_endpoints,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -53,7 +54,8 @@ def _worker(backend, route, primary):
         key_file = ('/accelerator/pool-vulkan/llama-api-key'
                     if backend == 'vulkan' and os.environ.get('PI_EMBED_POOL_VULKAN_MAIN_KEY') != '1'
                     else '/accelerator/llama-api-key')
-    if parsed.scheme != 'http' or not parsed.port or parsed.path not in ('', '/'):
+    if (parsed.scheme != 'http' or not parsed.port or parsed.path not in ('', '/')
+            or parsed.username is not None or parsed.query or parsed.fragment):
         raise ValueError('invalid managed document worker URL')
     return LlamaCppEmbeddingModel(device=backend, endpoint=route, key_file=key_file,
                                   timeout=min(primary.timeout, 20))
@@ -80,7 +82,7 @@ def configured_document_model(primary, *, on_status=None):
             identity = f'{plan}:{backend}:{route}'
             endpoints.append(EmbeddingEndpoint(
                 backend, model, identity, primary.runtime_alias, (backend,),
-                lambda m=model, i=identity: (i, m.capabilities()['model_id']),
+                lambda m=model, i=identity: (i, m.capabilities(refresh=True)['model_id']),
             ))
     except (ValueError, EmbeddingModelError):
         _LOG.warning('Managed document pool configuration is invalid; retaining the primary')
@@ -131,9 +133,8 @@ class ManagedDocumentPool(EmbeddingModelPort):
         self._report('calibrating')
         key = tuple(endpoint.signature() for endpoint in self.endpoints)
         try:
-            # GET /v1/models once per adapter and job; do not cache absence.
-            # The pinned managed workers keep the same device/model for their
-            # lifecycle; every request selects the pinned alias.
+            # Reuse completed measurements for the same topology. If any
+            # configured route was absent, the next job must test it again.
             cached = _ADMISSION_CACHE.get(key)
             if cached is None:
                 names, evidence, report = self.measure(cancellation=cancellation)
@@ -152,11 +153,11 @@ class ManagedDocumentPool(EmbeddingModelPort):
                     emergency=self.endpoints[0] if self.endpoints[0] not in selected else None,
                 )
             elif selected[0].model is not self.primary:
-                selected[0].identity_probe()
+                _verify_identity(selected[0], self.primary.profile().identity())
                 self.worker = selected[0]
             self._report('qualified' if evidence or self.worker else 'fallback',
                          reason='' if evidence or self.worker else 'No compatible route beat the primary')
-        except EmbeddingModelError as exc:
+        except (EmbeddingModelError, ValueError) as exc:
             _ADMISSION_CACHE.pop(key, None)
             self._report('fallback', reason=str(exc))
             _LOG.info('Managed document pool retained the primary: %s', exc)
@@ -175,6 +176,7 @@ class ManagedDocumentPool(EmbeddingModelPort):
         return self.embed_document_requests(requests)
 
     def embed_document_requests(self, requests, *, cancellation=None):
+        _check_cancellation(cancellation)
         requests = list(requests)
         text_only = all(request.role == EmbeddingRole.DOCUMENT and not (
             request.image_path or request.audio_path or request.video_path
@@ -192,14 +194,15 @@ class ManagedDocumentPool(EmbeddingModelPort):
             return self.dispatcher.embed_requests(requests, cancellation=cancellation)
         if self.worker is not None:
             try:
-                vectors = self.worker.model.embed_requests(requests)
+                vectors = _vectors(self.worker, requests, self.primary.profile())
             except EmbeddingModelError:
                 _ADMISSION_CACHE.pop(tuple(endpoint.signature() for endpoint in self.endpoints), None)
                 self.worker = None
-                self._report('fallback', reason='The selected document worker stopped responding')
+                self._report('fallback', reason='The selected document worker could not complete a valid batch')
             else:
                 self._report('single', (self.worker.name,))
                 return vectors
+        _check_cancellation(cancellation)
         return self.primary.embed_requests(requests)
 
     def embed_request(self, request):

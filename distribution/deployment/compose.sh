@@ -62,21 +62,34 @@ case " $* " in *" down "*) is_down=1 ;; esac
 files=(-f compose.yaml)
 pool_file=(-f compose.embedding-pool.yaml)
 pool_marker=accelerator/embedding-pool.active
-export PI_EMBED_POOL_PLAN= PI_EMBED_POOL_CPU= PI_EMBED_POOL_CUDA= PI_EMBED_POOL_VULKAN=
+clear_pool_environment() {
+  export PI_EMBED_POOL_PLAN= PI_EMBED_POOL_CPU= PI_EMBED_POOL_CUDA= PI_EMBED_POOL_VULKAN=
+  export PI_EMBED_POOL_CUDA_DEVICE= PI_EMBED_POOL_VULKAN_DEVICE= PI_EMBED_POOL_THREADS=
+  export PI_EMBED_POOL_VULKAN_MAIN_KEY= PI_EMBED_POOL_PRIMARY_FIT=
+}
+
+compose_and_clear_on_down() {
+  local status=0
+  workspace_compose --env-file deployment.env "$@" || status=$?
+  if [ "$is_down" = 1 ] && [ "$status" = 0 ]; then rm -f -- "$pool_marker"; fi
+  return "$status"
+}
+
+clear_pool_environment
 if [ "$model" = gemma-torch ]; then
   # Native PyTorch binding: no llama.cpp sidecar, no runtime probing.
   export PI_EMBEDDING_DEVICE="${PI_EMBEDDING_DEVICE:-cpu}"
   if [ "$is_down" = 1 ]; then
     # Stopping must also reach the sidecars of an earlier sidecar deployment,
     # so the complete service topology is used for `down`.
-    workspace_compose --env-file deployment.env -f compose.yaml -f compose.accelerator.yaml "${pool_file[@]}" --profile embedding-pool "$@"
+    compose_and_clear_on_down -f compose.yaml -f compose.accelerator.yaml "${pool_file[@]}" --profile embedding-pool "$@"
     exit $?
   fi
   if [ "$is_up" = 1 ] && [ -f "$pool_marker" ]; then
     workspace_compose --env-file deployment.env "${files[@]}" "${pool_file[@]}" --profile embedding-pool stop embedding-cpu embedding-cuda embedding-vulkan
     rm -f -- "$pool_marker"
   fi
-  workspace_compose --env-file deployment.env "${files[@]}" "$@"
+  compose_and_clear_on_down "${files[@]}" "$@"
   exit $?
 fi
 
@@ -214,7 +227,7 @@ if [ "$is_up" != 1 ]; then
       *" down "*|*" stop "*|*" logs "*|*" ps "*) files+=(--profile embedding-pool) ;;
     esac
   fi
-  workspace_compose --env-file deployment.env "${files[@]}" "$@"
+  compose_and_clear_on_down "${files[@]}" "$@"
   exit $?
 fi
 
@@ -466,9 +479,14 @@ if [ -n "$PI_EMBED_POOL_PLAN" ] || [ -f "$pool_marker" ]; then
     if [ "$threads" -gt 8 ]; then threads=8; fi
     export PI_EMBED_POOL_THREADS="$threads"
     mkdir -p accelerator
-    : > "$pool_marker"
-    if ! workspace_compose --env-file deployment.env "${files[@]}" up -d --pull never "${pool_workers[@]}" >/dev/null; then
-      echo 'Warning: an optional document worker did not start; the primary route remains available.' >&2
+    if workspace_compose --env-file deployment.env "${files[@]}" up -d --pull never "${pool_workers[@]}" >/dev/null; then
+      : > "$pool_marker"
+    else
+      echo 'Warning: optional document worker startup failed; continuing with the primary.' >&2
+      workspace_compose --env-file deployment.env "${files[@]}" stop "${pool_workers[@]}" >/dev/null ||
+        echo 'Warning: optional workers could not be stopped; retry with platform-stop if needed.' >&2
+      rm -f -- "$pool_marker"
+      clear_pool_environment
     fi
   else
     rm -f -- "$pool_marker"

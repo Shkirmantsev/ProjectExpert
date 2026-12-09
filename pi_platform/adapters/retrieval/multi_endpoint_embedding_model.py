@@ -185,16 +185,19 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
                         failed.add(index)
                     if on_failure is not None:
                         on_failure(endpoints[index].name)
+                    # The retry budget applies to selected workers. The primary
+                    # emergency route can take over once none of them remain.
                     if attempts >= max_retries and (emergency is None or healthy):
                         raise EmbeddingEndpointError('embedding endpoint retry budget exhausted') from exc
                     pending.appendleft((offset,group,attempts+1))
                 else:
                     if rates:
                         vectors, elapsed = vectors
-                        if len(group) > 1 and elapsed > 0:
-                            # Smooth per-batch variation while adapting to live
-                            # contention and device throttling on this host.
-                            rates[index] = (3 * rates[index] + len(group) / elapsed) / 4
+                        if elapsed > 0:
+                            # Singleton timings are noisier, but still let a
+                            # throttled worker recover to larger batches.
+                            weight = 0.25 if len(group) > 1 else 0.0625
+                            rates[index] += weight * (len(group) / elapsed - rates[index])
                     output[offset:offset+len(group)]=vectors
                     if on_result is not None:
                         on_result(endpoints[index].name)
@@ -230,10 +233,9 @@ class MultiEndpointEmbeddingModel(EmbeddingModelPort):
             or tuple(endpoint.signature() for endpoint in self._endpoints) != evidence.endpoint_signatures):
             raise EmbeddingModelError('incompatible document workload or endpoint evidence identity')
         parity={item.endpoint_name:item for item in evidence.parity}
-        if any(endpoint.name not in parity or not parity[endpoint.name].passes() for endpoint in self._endpoints[1:]):
+        if any(endpoint.name not in parity or not parity[endpoint.name].passes() for endpoint in self._endpoints):
             raise EmbeddingModelError('numerical and representative top-k parity evidence is required')
-        baseline_ranking=next(iter(parity.values())).baseline_topk
-        if evidence.combined_topk != baseline_ranking:
+        if any(parity[endpoint.name].baseline_topk != evidence.combined_topk for endpoint in self._endpoints):
             raise EmbeddingModelError('combined representative top-k parity evidence is required')
         standalone=[]
         for endpoint in self._endpoints:
@@ -366,7 +368,9 @@ def benchmark_document_endpoints(endpoints, documents: Sequence[EmbeddingRequest
     baseline_queries=[normalized(vector) for vector in embed(endpoints[0],queries)]
     baseline=baseline_docs+baseline_queries
     baseline_topk=ranking(baseline_docs,baseline_queries)
-    parity=[]
+    parity={endpoints[0].name: EndpointParityEvidence(
+        endpoints[0].name, 1., 0., baseline_topk, baseline_topk,
+    )}
     compatible=[endpoints[0]]
     for endpoint in endpoints[1:]:
         try:
@@ -385,22 +389,26 @@ def benchmark_document_endpoints(endpoints, documents: Sequence[EmbeddingRequest
             if select_fastest:
                 continue
             raise EmbeddingModelError('representative document numerical or top-k parity failed')
-        parity.append(item)
+        parity[endpoint.name]=item
         compatible.append(endpoint)
     if select_fastest and len(compatible) == 1:
         return (endpoints[0].name,), None
     def rate(operation):
         started=clock()
         completed=0
-        while True:
+        previous_elapsed=0.
+        # Bound custom clocks too. Reject incomplete trials instead of using
+        # shorter samples to qualify slower or unstable devices.
+        for _ in range(10_000):
             operation()
             completed += len(documents)
             elapsed=clock()-started
-            if not math.isfinite(elapsed) or elapsed <= 0:
+            if not math.isfinite(elapsed) or elapsed <= previous_elapsed:
                 raise EmbeddingModelError('invalid document benchmark duration')
             if elapsed >= min_trial_seconds:
-                break
-        return completed/elapsed
+                return completed/elapsed
+            previous_elapsed=elapsed
+        raise EmbeddingModelError('document benchmark did not reach its minimum trial duration')
     standalone={}
     for endpoint in compatible:
         try:
@@ -419,7 +427,7 @@ def benchmark_document_endpoints(endpoints, documents: Sequence[EmbeddingRequest
             raise EmbeddingModelError('combined representative top-k parity failed')
         combined=tuple(rate(dispatch) for _ in range(repetitions))
         return MultiEndpointEvidence(tuple(endpoint.signature() for endpoint in group),profile.identity(),
-            identity,standalone,combined,tuple(parity),batch_size=batch_size,
+            identity,standalone,combined,tuple(parity[endpoint.name] for endpoint in group),batch_size=batch_size,
             combined_topk=combined_topk,adaptive_batches=select_fastest)
 
     if not select_fastest:

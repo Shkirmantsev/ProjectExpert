@@ -18,7 +18,7 @@ from pi_platform.core.inference.backend import BackendCandidate
 from pi_platform.core.inference.benchmark import BENCHMARK_TEXTS, query_workload_identity
 from pi_platform.core.inference.stage_resources import StageResourceEvidence, StageResourcePlanner
 from pi_platform.adapters.retrieval.gguf_artifacts import GEMMA_MODEL_ALIAS
-from pi_platform.core.inference.profile import select_profile
+from pi_platform.core.inference.profile import MAX_FIT_TARGET_MIB, MIN_FIT_TARGET_MIB, select_profile
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -196,8 +196,14 @@ def apply_selection(cache, model, requested, *, transport=transport, measure=_me
         if planned_backend == 'cpu':
             profile = select_profile([cpu], prefer=('cpu',))
         elif profile.backend == planned_backend and planned_device:
-            profile = replace(profile, device=planned_device,
-                              fit_target_mib=int(os.environ.get('PI_EMBED_POOL_PRIMARY_FIT', '192')))
+            raw_fit = os.environ.get('PI_EMBED_POOL_PRIMARY_FIT')
+            try:
+                fit_target = int(raw_fit) if raw_fit is not None else profile.fit_target_mib
+            except ValueError:
+                fit_target = profile.fit_target_mib
+            if not MIN_FIT_TARGET_MIB <= fit_target <= MAX_FIT_TARGET_MIB:
+                fit_target = profile.fit_target_mib
+            profile = replace(profile, device=planned_device, fit_target_mib=fit_target)
         else:
             pool_primary = False
         if pool_primary:

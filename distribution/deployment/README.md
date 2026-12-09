@@ -131,10 +131,17 @@ which adjust as workers complete batches under actual load. The existing
 per-request limits still apply. Evaluating all seven standalone and combined
 routes takes at least 105 seconds plus compatibility checks. A process reuses its result for subsequent indexing
 jobs with the same topology. Existing compatible vectors and strict Git restore
-do not require pool calibration. If a worker drops out, the indexer reassigns
-unfinished batches to healthy compatible routes.
+do not require pool calibration. If a worker drops out or returns invalid
+vectors, the indexer reassigns unfinished work to a healthy compatible route.
+A worker recovering from contention can grow its batch size again, including
+after dropping to single-document batches.
 
-**Multi-device** lists the workers that have completed batches in the index job.
+On Linux, if the optional workers fail to start as a group, the launcher
+retires the attempted workers and starts production with the primary. A
+successful shutdown clears the pool marker. On Windows, replacement rollback
+keeps workers used by the last active plan and retires candidate-only workers.
+
+**Multi-device** lists the still-healthy workers that completed batches in the index job.
 **Hybrid** means the primary route uses one GPU with a CPU projector. **CPU**
 means CPU primary execution. The Settings selector continues to show **Auto**.
 Keep Auto with a single route by setting `PI_EMBED_MULTI_BACKEND=0` in

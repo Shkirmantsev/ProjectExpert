@@ -67,7 +67,14 @@ Managed Auto can separately qualify CPU, CUDA and integrated Vulkan document
 workers using repeated timed samples and vector and ranking parity. A faster
 subset can win. The primary serves queries and media. The document adapter
 does its first comparison only on substantial text cache misses, with no
-new vector namespace or change to strict Git restore.
+new vector namespace or change to strict Git restore. Selected document routes
+recheck the live pinned model alias and validate vectors before returning them.
+An alternate single route uses the same checks as the dispatcher and falls
+back to the primary for a failed batch. Live throughput increases or decreases
+batch sizes, with a lower weight for noisier single-document measurements.
+Windows rollback preserves workers still used by the prior plan. Linux
+publishes the pool marker after optional worker startup and clears it on a
+successful shutdown.
 
 `python -m pi_platform.cli inference` (`pi_platform/cli/inference.py`)
 exposes three subcommands:
