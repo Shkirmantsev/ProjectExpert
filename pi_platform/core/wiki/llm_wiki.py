@@ -435,9 +435,7 @@ class LlmWiki:
                 "bytes": len(rendered.encode("utf-8")),
                 "revision": revision,
             }
-        # Validate reserved files before committing any page.
-        self._resolve(INDEX_FILENAME)
-        self._resolve(LOG_FILENAME)
+        self.ensure_scaffold()
         existed = path.is_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._atomic_write(path, rendered)

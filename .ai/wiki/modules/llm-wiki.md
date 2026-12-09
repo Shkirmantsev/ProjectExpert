@@ -70,10 +70,14 @@ The server exposes five tools (registered in
 - The navigation section of the reserved `index.md` is refreshed
   after each write.
 - The browser's **Find pages** and MCP Wiki tools read saved
-  Markdown while the semantic index is building. The next index
-  refresh adds new or changed Wiki content and reuses compatible
-  parse results and embeddings for unchanged sources. The browser
-  reports curated page coverage separately from total source coverage.
+  Markdown while the semantic index is building. A successful MCP write
+  signals the running version monitor and reports `retrieval_index_state: queued`.
+  The next generation parses and embeds changed pages and reuses compatible
+  outputs for unchanged sources. The generated navigation and audit files
+  stay available in the Wiki and are excluded from semantic indexing.
+- The write result reports storage separately from index visibility. Dry runs
+  and revision conflicts leave the semantic update queue untouched. An update
+  can use `expected_revision` from the last read to detect competing edits.
 - The calling LLM drives the loop: search the project
   (`project.search` / `project.retrieve_context`), read the
   curated pages (`project.wiki_list_pages`,

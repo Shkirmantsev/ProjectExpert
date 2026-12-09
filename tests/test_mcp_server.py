@@ -183,12 +183,10 @@ class McpServerDispatchTests(unittest.TestCase):
             "project.get_entity",
             {"entity_id": "OrderStatus"},
         ))
-        self.assertTrue(result["ok"])
-        # Prerequisite 4: missing evidence is reported as missing.
-        self.assertEqual(result["evidence"], [])
-        self.assertIn("not implemented", result["evidence_text"])
+        self.assertFalse(result["ok"])
+        self.assertIn("Published project evidence is unavailable", result["error"]["message"])
 
-    def test_materialize_with_boundary_issued_token(self):
+    def test_materialize_requires_a_reviewed_stage_even_with_an_approval(self):
         from pi_platform.ports import ApprovalRequest
         token = self.context.boundary.issue(
             ApprovalRequest(action="materialise",
@@ -201,8 +199,8 @@ class McpServerDispatchTests(unittest.TestCase):
             {"approval_id": token, "repo_root": "/tmp",
              "cache_root": "/tmp/cache", "change_ids": []},
         ))
-        self.assertTrue(result["ok"])
-        self.assertIn("grant", result)
+        self.assertFalse(result["ok"])
+        self.assertIn("staging_id", result["error"]["message"])
 
 
 if __name__ == "__main__":  # pragma: no cover

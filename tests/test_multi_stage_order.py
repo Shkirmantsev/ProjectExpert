@@ -203,18 +203,31 @@ class StageOrderV2Tests(unittest.TestCase):
         stages = [r.stage for r in result.stageReports]
         self.assertEqual(stages, list(STAGE_ORDER_V2))
 
+    def test_graph_stage_reports_failure_and_keeps_direct_hits(self):
+        class BrokenGraph:
+            def expand(self, *args, **kwargs):
+                raise OSError("private path must not enter the response")
+
+        for selection in (None, SelectionCore()):
+            with self.subTest(v2=selection is not None):
+                pipeline = _build_pipeline(selection=selection)
+                pipeline._graph_expansion = BrokenGraph()
+                result = pipeline.retrieve(_query(include_trace=selection is not None))
+                self.assertTrue(result.hits)
+                reports = {report.stage: report for report in result.stageReports}
+                for stage in ("graph_expansion", "hierarchy_expansion"):
+                    self.assertIn("OSError", reports[stage].error)
+                    self.assertNotIn("private path", reports[stage].error)
+                if result.trace:
+                    self.assertIn("OSError", result.trace.graph_expansion["error"])
+
 
 class LegacyPathTests(unittest.TestCase):
     """selection=None and query_features=None keep the legacy path."""
 
     def test_legacy_path_byte_identical(self):
-        # NOTE: the legacy expansion helpers would raise on raw
-        # entities because ``RetrievalHit.source`` rejects ``graph`` /
-        # ``hierarchy``; that pre-change defect is preserved
-        # byte-identically (the production adapter never surfaces raw
-        # entities here). The stub therefore returns an id already
-        # present among the direct candidates so the legacy filter
-        # drops it, exactly like the pre-change pipeline.
+        # The returned seed is already direct evidence. It must not be added
+        # again as graph support.
         pipeline = _build_pipeline(
             graph_entity_ids=("c-1",),
             selection=None,
@@ -223,11 +236,7 @@ class LegacyPathTests(unittest.TestCase):
         stages = [r.stage for r in result.stageReports]
         self.assertEqual(stages, list(STAGE_ORDER))
         self.assertIsNotNone(result.contextBundle)
-        # The pre-change sequence: the legacy path fuses direct
-        # candidates with the graph / hierarchy expansion hits and
-        # truncates back to the candidate-generation output size,
-        # which for this three-candidate fixture leaves the three
-        # direct candidates in their fused order.
+        # The three direct candidates retain their fused order.
         self.assertEqual(
             [h.chunkId for h in result.hits],
             ["c-1", "c-2", "c-4"],

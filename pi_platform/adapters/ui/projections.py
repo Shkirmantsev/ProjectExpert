@@ -34,13 +34,14 @@ class PublishedSourceCatalog(SourceCatalogPort):
     def list_sources(self):
         failures = {f["path"]: f for f in self._runtime.extra.get("source_failures", ())}
         inventory = self._runtime.extra.get("source_inventory")
+        pending = self._runtime.extra.get("pending_source_paths", ())
         return tuple(SourceRecord(
             id="repo:" + entry.path, uri=entry.path,
             kind=entry.source_family, content_hash=entry.content_hash,
-            freshness="failed" if entry.path in failures else "current",
+            freshness="failed" if entry.path in failures else ("pending" if entry.path in pending else "current"),
             policy=entry.policy or "REFERENCE",
             metadata={"path": entry.path,
-                      "status": "failed" if entry.path in failures else "discovered",
+                      "status": "failed" if entry.path in failures else ("pending" if entry.path in pending else "discovered"),
                       "failure": failures.get(entry.path)},
         ) for entry in getattr(inventory, "entries", ()))
 

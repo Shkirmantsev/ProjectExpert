@@ -28,27 +28,35 @@ additional tool is allowed to shadow a §36 name.
 
 ## Read-only tools
 
-The read-only tools consult `KnowledgeReadinessPort` and
-return `RuntimeNotReadyError` when the runtime project
-knowledge is not in a consistent state.
+Published read tools pin one retrieval generation per request. A compatible
+generation stays available during same-checkout catch-up. Results include
+`serving_version` and mark stale or partial coverage. A different checkout or
+retrieval policy requires a compatible generation before evidence can be served.
 
 | Tool | Purpose |
 |---|---|
-| `project.search` | Hybrid exact + dense search. |
-| `project.retrieve_context` | Multi-stage retrieval + bounded assembly. |
-| `project.get_entity` | Graph lookup; uses `ProvenancePort.evidence`, never invents records. |
-| `project.get_component` | Same shape, by component URI. |
-| `project.get_requirement` | Same shape, by `requirementId`. |
-| `project.get_spec` | Same shape, by OpenSpec spec id. |
-| `project.get_architecture` | Wiki architecture index. |
-| `project.get_dependency` | Dependency record lookup. |
-| `project.find_implementation` | Graph traversal requirement → component. |
-| `project.trace_requirement` | End-to-end trace. |
-| `project.find_references` | Inverse: code symbol → requirements. |
-| `project.get_project_version` | Runtime `VersionIdentity`. |
-| `project.get_conflicts` | Conflict map (per-entity evidence chains). |
-| `project.get_stale_knowledge` | `staleness_map`. |
+| `project.search` | Exact, keyword and vector retrieval according to available index coverage. |
+| `project.retrieve_context` | Multi-stage retrieval and bounded context assembly. |
+| `project.get_entity` | Exact graph lookup and adjacent evidence with available provenance. |
+| `project.get_component` | Exact lookup from a component URI. |
+| `project.get_requirement` | Exact lookup from a requirement ID, with indexed mentions if no graph entity matches. |
+| `project.get_spec` | Graph or accepted OpenSpec source lookup by ID or path. |
+| `project.get_architecture` | Cited excerpts from indexed architecture documents. |
+| `project.get_dependency` | Evidence-backed Maven coordinate lookup. |
+| `project.find_implementation` | Recorded implementation links for a requirement or indexed declarations for a symbol. |
+| `project.trace_requirement` | Typed relationships and literal mentions of a requirement, with citations. |
+| `project.find_references` | Recorded incoming relationships and indexed mentions of a symbol, optionally scoped by path. |
+| `project.get_project_version` | The runtime identity and freshness of the serving generation. |
+| `project.get_conflicts` | Recorded contradictory relations, conflicting chunks, and incompatible unconditional numeric pins for the same Python package and scope in one manifest. |
+| `project.get_stale_knowledge` | Stale IDs recorded in reconciliation, graph entities or indexed chunks. |
 | `project.build_task_context` | Bounded task-context bundle. |
+| `project.materialize_knowledge` | Publish reviewed Git files with `staging_id` and approval for that snapshot. |
+| `project.refresh_sources` | Queue incremental indexing after verifying the refresh approval. |
+
+Graph and hierarchy stage reports identify adapter failures while retaining
+direct retrieval evidence. Published graph queries normalize legacy
+`DEPENDSON` to `DEPENDS_ON` and preserve references from cached declarations.
+
 
 ## Dependency research tools — 2026-10-27
 

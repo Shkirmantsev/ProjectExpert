@@ -97,7 +97,9 @@ limits and stop instructions.
    Select **Search** to see matching excerpts and their source locations.
 3. File changes automatically schedule an index update. To refresh on demand,
    select **Update local index**. Compatible parsed data and embeddings are reused.
-   During indexing, **Find pages** can still search the saved Wiki.
+   When a compatible Git snapshot exists, searchable content becomes available
+   before the remaining files and embeddings are processed. **Find pages** can
+   also search saved Wiki pages immediately.
 
 For example, ask **“Where is order validation implemented?”** Replace “order
 validation” with a feature in your project. For the source inventory, open
@@ -121,7 +123,7 @@ For deeper library research and examples, see
 | Where | When to use it | What to expect |
 |---|---|---|
 | **Browse the Wiki, sources and graph** | Inspect evidence or navigate from a known entity ID. | **Find pages** searches saved curated Markdown by keyword. **List indexed sources** shows inventory entries, and **Show connections** expands a known entity. |
-| **Restore or share via Git** | Reuse a snapshot in the current checkout or share reviewed knowledge. | **Restore from Git** reuses compatible data. If it reports missing work, use **Update local index**. To share manually, enable export and save preferences, then use **Preview Git export → Write reviewed Git files**. Export writes a manifest at `project-knowledge/manifests/portable-v2.json` and its referenced metadata and object files. Commit and push are separate Git actions. |
+| **Share knowledge via Git** | Publish reviewed knowledge for another checkout to reuse. | Start ProjectExpert or select **Update local index** to import compatible data and complete the local delta. Use **Restore saved index** to verify and restore a complete compatible snapshot without parsing, OCR, or creating embeddings. To share manually, enable export and save preferences, then use **Preview Git export → Write reviewed Git files**. Export writes a manifest at `project-knowledge/manifests/portable-v2.json` and its referenced metadata and object files. Commit and push are separate Git actions. |
 | **Sharing preferences** | Adjust how you share snapshots. | **Export after index updates** writes eligible data automatically while the publication approval is valid (24 hours by default). Save the preferences again to renew approval. **Include embeddings** adds eligible vectors for faster restoration. The default generated-file size cap is 8 MiB. The deployment can configure a larger total snapshot budget without increasing that per-file default. |
 | **Diagnostics and project version** | Investigate slow or failed indexing, or check which checkout is searchable. | See indexing progress, Git version, and knowledge freshness. Failed files can also be inspected with `platform-index-failures`. |
 | **Embedding device and PDF processing** | Change how the local index is built. | **Embedding device** is selectable when the app controls the runtime. For host-managed CUDA/Vulkan, the launcher selects the device. **Include PDFs in the index** enables Docling. **Apply and update index** saves the settings and starts a refresh. |
@@ -219,7 +221,17 @@ flowchart LR
 
 ProjectExpert reads your project and builds a searchable index. It uses that
 index to find evidence for your questions. A coding assistant can save reviewed
-findings in the project Wiki; a later refresh makes them searchable. The
+findings in the project Wiki using `project.wiki_write_page`. The write is immediately
+visible via `project.wiki_read_page` and `project.wiki_search`. The running server queues
+an incremental update to include the new or changed page and its vectors in
+`project.search` and `project.retrieve_context`. When editing a page, pass the
+revision returned by the read tool as `expected_revision` to detect competing edits.
+
+Use `project.trace_requirement` for requirement links, `project.find_implementation`
+for linked code or an exact symbol and `project.find_references` for references.
+Results identify explicit graph relations, parsed declarations and literal
+mentions. `project.get_conflicts` and `project.get_stale_knowledge` report
+recorded findings within the published generation. The
 [architecture guide](docs/ARCHITECTURE.md) explains the full process and where
 the data is stored.
 

@@ -29,7 +29,8 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         import urllib.request
         from pi_platform.adapters.ui.composition import build_ui_service
         from pi_platform.adapters.ui.http_server import UiHttpServer
-        from pi_platform.cli.main import _bootstrap_and_index_target
+        from pi_platform.cli.main import _bootstrap_and_index_target, _restore_served_target
+        from pi_platform.core.sync.version_monitor import PollingProjectVersionMonitor
         self.publish_runtime(self.build())
         self.publish(self.stage(vectors=True))
         clone = self.clone()
@@ -39,7 +40,11 @@ class KnowledgeWorkflowTests(PortableProductionTests):
             index=lambda **kw: _bootstrap_and_index_target(clone, service=service, readiness=ready,
                                                           cache_root=self.cache(clone), **kw))
         server.admin_routes.knowledge_sync = coordinator
-        server.admin_routes.job_executor = lambda kind, details: coordinator.restore()
+        def unexpected_delta(_event):
+            self.fail('Strict restore must leave the polling baseline current without a delta')
+        monitor = PollingProjectVersionMonitor(clone, on_change=unexpected_delta, cache_root=self.cache(clone))
+        server.admin_routes.job_executor = lambda kind, details: _restore_served_target(
+            coordinator, monitor, service._retrieval)
         server.start_background()
         self.addCleanup(server.stop)
         def request(path, body=None):
@@ -51,7 +56,9 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         with patch('pi_platform.adapters.ingest.local_pipeline_driver.LocalPipelineDriver.run_many',
                    side_effect=AssertionError('HTTP restore scheduled parsing')), patch(
                    'pi_platform.adapters.retrieval.hashing_embedding_model.HashingEmbeddingAdapter.embed_request',
-                   side_effect=AssertionError('HTTP restore called model')):
+                   side_effect=AssertionError('HTTP restore called model')), patch(
+                   'pi_platform.adapters.orchestration.managed_runtime.apply_selection',
+                   side_effect=AssertionError('HTTP restore calibrated the embedding runtime')):
             job = request('/api/v1/admin/knowledge/restore', {})['job_id']
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -61,8 +68,14 @@ class KnowledgeWorkflowTests(PortableProductionTests):
                 time.sleep(0.01)
             self.assertEqual(result['status'], 'completed', result)
             self.assertTrue(result['result']['searchReady'], result)
+            self.assertIsNone(monitor.poll_once())
+            (clone / 'pending.md').write_text('# A source still needs indexing', encoding='utf-8')
+            incomplete = _restore_served_target(coordinator, monitor, service._retrieval)
+            self.assertTrue(incomplete['requiresReindex'], incomplete)
+            self.assertTrue(incomplete['searchReady'], incomplete)
+            self.assertTrue(ready.is_ready())
         self.assertTrue(ready.is_ready())
-        self.assertEqual(request('/api/v1/admin/knowledge/status')['localIndexReady'], True)
+        self.assertEqual(request('/api/v1/admin/knowledge/status')['localIndexReady'], False)
     def test_project_preference_controls_auto_export_after_local_publication(self):
         from pi_platform.cli.main import _bootstrap_and_index_target
         coordinator = self.coordinator()
@@ -233,6 +246,229 @@ class KnowledgeWorkflowTests(PortableProductionTests):
         for value in ({'share_enabled': 'yes'}, {'key': 'private-key'}, {'post_reindex_export': True}):
             with self.assertRaises(ValueError):
                 coordinator.save_settings(value)
+
+    def test_complete_portable_import_uses_one_index_build_with_managed_runtime(self):
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _refresh_served_target
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        clone = self.clone()
+        service, ready = build_ui_service(repo_root=clone, cache_root=self.cache(clone), defer_runtime=True)
+        with patch.dict(os.environ, {'PI_RUNTIME_CONTROL_URL': 'http://controller.invalid'}), patch(
+                'pi_platform.adapters.orchestration.managed_runtime.apply_selection', return_value=None), patch(
+                'pi_platform.adapters.ingest.local_pipeline_driver.LocalPipelineDriver.run_many',
+                side_effect=AssertionError('complete import must not run a delta build')):
+            summary = _refresh_served_target(clone, service=service, readiness=ready, cache_root=self.cache(clone))
+        self.assertTrue(summary['ready'])
+        self.assertEqual(summary['source_parse_misses'], 0)
+        self.assertEqual(summary['new_vectors'], 0)
+        self.assertGreater(summary['portable_import']['importedVectors'], 0)
+
+    def test_partial_git_import_is_searchable_with_no_document_inference(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import (
+            _bootstrap_and_index_target, _build_embedded_mcp_and_a2a, _refresh_served_target,
+        )
+        from pi_platform.adapters.sync.portable_format import PortableSnapshotError
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=False))
+        clone = self.clone()
+        (clone / 'pending.md').write_text('# Pending\n\nDelta chapter awaiting processing.\n', encoding='utf-8')
+        service, ready = build_ui_service(repo_root=clone, cache_root=self.cache(clone), defer_runtime=True)
+        server, _, _, _ = _build_embedded_mcp_and_a2a(
+            target=clone, cache_root=self.cache(clone), service=service, readiness=ready)
+        fixture = self
+
+        def build(*args, **kwargs):
+            if kwargs.get('restore_only'):
+                with patch('pi_platform.adapters.ingest.local_pipeline_driver.LocalPipelineDriver.run_many',
+                           side_effect=AssertionError('import parsed a source')), patch(
+                           'pi_platform.adapters.retrieval.hashing_embedding_model.HashingEmbeddingAdapter.embed_request',
+                           side_effect=AssertionError('import requested inference')):
+                    return _bootstrap_and_index_target(*args, **kwargs)
+            with patch.dict(os.environ, {'PI_INDEX_REQUIRE_COMPLETE': '0'}):
+                with fixture.assertRaisesRegex(PortableSnapshotError, 'Finish the local index update'):
+                    fixture.materialise.stage_active_index(clone, cache_root=fixture.cache(clone))
+            with patch('pi_platform.adapters.retrieval.hashing_embedding_model.HashingEmbeddingAdapter.embed_request',
+                       side_effect=AssertionError('text-only search requested inference')):
+                response = asyncio.run(server.call_tool('project.search', {'text': 'refund customer payments'}))
+            fixture.assertTrue(response['ok'], response)
+            fixture.assertTrue(response['result']['hits'], response)
+            fixture.assertTrue(response['result']['serving_version']['partial'])
+            fixture.assertFalse(ready.is_ready(), 'a partial import must not indicate full index readiness')
+            return _bootstrap_and_index_target(*args, **kwargs)
+
+        with patch('pi_platform.cli.main._bootstrap_and_index_target', side_effect=build):
+            summary = _refresh_served_target(clone, service=service, readiness=ready, cache_root=self.cache(clone))
+        self.assertTrue(summary['ready'])
+        self.assertEqual(summary['source_parse_misses'], 1)
+        result = asyncio.run(server.call_tool('project.search', {'text': 'delta chapter'}))['result']
+        self.assertNotIn('partial', result['serving_version'])
+        self.assertTrue(any(hit['metadata']['sourcePath'] == 'pending.md' for hit in result['hits']))
+
+    def test_published_mcp_tools_trace_graph_and_report_evidence_during_refresh(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+        from pi_platform.adapters.runtime.sharded_graph import LocalShardedGraph
+        from pi_platform.core.canonical.value_types import Entity, KnowledgeState, Metadata, Relation
+
+        target = self.root
+        (target / 'billing.py').write_text('# REQ-42\ndef refund_payment():\n    return True\n', encoding='utf-8')
+        architecture = target / 'docs/ARCHITECTURE.md'
+        architecture.parent.mkdir()
+        architecture.write_text('# Project architecture\n\nThe refund service checks transaction history.\n', encoding='utf-8')
+        spec = target / 'openspec/specs/2026-12-08-refund-policy/spec.md'
+        spec.parent.mkdir(parents=True)
+        spec.write_text('# Requirement REQ-42\n\nRefunds need an original transaction.\n', encoding='utf-8')
+        graph = LocalShardedGraph(target / 'project-knowledge/graph')
+        graph.upsert_entity(Entity('REQ-42', 'requirement', 'Refund payment'))
+        graph.upsert_entity(Entity('refund_payment', 'function', 'refund_payment',
+                                   metadata=Metadata('repo:billing.py', '1', 'und', sourcePath='billing.py')))
+        graph.upsert_entity(Entity('legacy-rule', 'requirement', 'Legacy rule', knowledgeState=KnowledgeState.STALE))
+        graph.upsert_relation(Relation('refund_payment', 'REQ-42', 'IMPLEMENTS'))
+        graph.upsert_relation(Relation('REQ-42', 'legacy-rule', 'CONTRADICTS'))
+        service, ready = build_ui_service(repo_root=target, cache_root=self.cache(), defer_runtime=True)
+        _bootstrap_and_index_target(target, service=service, readiness=ready, cache_root=self.cache())
+        server, _, _, _ = _build_embedded_mcp_and_a2a(target=target, cache_root=self.cache(), service=service, readiness=ready)
+        ready.begin_refresh()
+
+        def call(name, **args):
+            result = asyncio.run(server.call_tool('project.' + name, args))
+            self.assertTrue(result['ok'], result)
+            self.assertTrue(result['serving_version']['stale'])
+            return result
+
+        from pi_platform.ports.ui.rest_api import QueryRequest, UiActor
+        browser_search = service.query(UiActor(actor_type='human', actor_id='test', role='viewer'),
+                                       QueryRequest(text='refund customer payments'))
+        self.assertTrue(browser_search.results)
+        self.assertTrue(browser_search.serving_version['stale'])
+
+        trace = call('trace_requirement', requirement_id='REQ-42')['trace']
+        self.assertIn('IMPLEMENTS', {edge['relation']['family'] for edge in trace if 'relation' in edge})
+        self.assertEqual(call('find_implementation', requirement_id='REQ-42')['implementations'][0]['entity']['id'],
+                         'refund_payment')
+        self.assertEqual(call('find_implementation', symbol='refund_payment')['implementations'][0]['citation']['path'],
+                         'billing.py')
+        self.assertEqual(call('find_references', symbol='refund_payment')['references'][0]['citation']['path'],
+                         'billing.py')
+        self.assertTrue(call('get_conflicts')['conflicts'])
+        self.assertEqual(call('get_spec', spec_id='refund-policy')['matches'][0]['citation']['path'],
+                         'openspec/specs/2026-12-08-refund-policy/spec.md')
+        self.assertEqual(call('get_architecture')['architecture'][0]['citation']['path'], 'docs/ARCHITECTURE.md')
+        self.assertIn('legacy-rule', call('get_stale_knowledge')['stale_fact_ids'])
+        (target / 'billing.py').write_text('# REQ-42\ndef changed(): pass\n', encoding='utf-8')
+        ready.end_refresh()
+        git(target, 'checkout', '-b', 'different')
+        result = asyncio.run(server.call_tool('project.trace_requirement', {'requirement_id': 'REQ-42'}))
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['error']['type'], 'RuntimeNotReadyError')
+
+    def test_live_mcp_wiki_write_is_published_by_incremental_monitor(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+        from pi_platform.core.sync.version_monitor import PollingProjectVersionMonitor
+        target = self.root
+        service, ready = build_ui_service(repo_root=target, cache_root=self.cache(), defer_runtime=True)
+        summaries = []
+        def refresh(_event):
+            summaries.append(_bootstrap_and_index_target(target, service=service, readiness=ready, cache_root=self.cache()))
+        monitor = PollingProjectVersionMonitor(target, on_change=refresh, cache_root=self.cache(), debounce_seconds=60)
+        monitor.poll_once()
+        server, _, _, _ = _build_embedded_mcp_and_a2a(target=target, cache_root=self.cache(), service=service,
+                                                      readiness=ready, refresh_requested=monitor.request_refresh)
+        def call(name, **args):
+            result = asyncio.run(server.call_tool('project.' + name, args))
+            self.assertTrue(result['ok'], result)
+            return result
+        page = dict(path='billing/refunds', title='Refunds', body='Borealis settlement protocol for refunds.')
+        self.assertFalse(call('wiki_write_page', **page, dry_run=True)['written'])
+        self.assertIsNone(monitor.poll_once())
+        result = call('wiki_write_page', **page)
+        self.assertEqual(result['retrieval_index_state'], 'queued')
+        self.assertIn('Borealis', call('wiki_read_page', path='billing/refunds')['page']['body'])
+        monitor.poll_once()
+        self.assertEqual(summaries[-1]['source_parse_misses'], 1)
+        self.assertGreater(summaries[-1]['new_vectors'], 0)
+        hits = call('search', text='Borealis settlement protocol')['result']['hits']
+        self.assertTrue(any('Borealis' in hit['snippet'] for hit in hits))
+
+    def test_mcp_materialisation_writes_only_the_reviewed_proposal_and_refresh_queues_delta(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+        from pi_platform.core.sync.version_monitor import PollingProjectVersionMonitor
+        from pi_platform.ports import ApprovalRequest
+        target = self.root
+        service, ready = build_ui_service(repo_root=target, cache_root=self.cache(), defer_runtime=True)
+        service._approval = self.boundary
+        service._materialise = self.materialise
+        monitor = PollingProjectVersionMonitor(target, cache_root=self.cache(),
+            on_change=lambda _: _bootstrap_and_index_target(target, service=service, readiness=ready, cache_root=self.cache()))
+        monitor.poll_once()
+        server, _, _, _ = _build_embedded_mcp_and_a2a(target=target, cache_root=self.cache(), service=service,
+                                                      readiness=ready, refresh_requested=monitor.request_refresh)
+        proposal = self.stage()
+        def issue(action, change_ids=()):
+            return self.boundary.issue(ApprovalRequest(action=action, repo_root=str(target), change_ids=change_ids))
+        def call(name, **args):
+            return asyncio.run(server.call_tool('project.' + name, args))
+        manifest = target / 'project-knowledge/manifests/portable-v2.json'
+        refused = call('materialize_knowledge', staging_id=proposal['stagingId'], approval_id=issue('refresh_sources'))
+        self.assertFalse(refused['ok'], refused)
+        self.assertFalse(manifest.exists())
+        published = call('materialize_knowledge', staging_id=proposal['stagingId'],
+                         approval_id=issue('materialise', (proposal['snapshotId'],)))
+        self.assertTrue(published['ok'], published)
+        self.assertTrue(manifest.exists())
+        monitor.poll_once()
+        self.assertIsNone(monitor.poll_once())
+        refused = call('refresh_sources', approval_id=issue('materialise'))
+        self.assertFalse(refused['ok'], refused)
+        self.assertIsNone(monitor.poll_once())
+        queued = call('refresh_sources', approval_id=issue('refresh_sources'))
+        self.assertEqual(queued, {'ok': True, 'state': 'queued'})
+        self.assertIsNotNone(monitor.poll_once())
+
+    def test_published_python_and_maven_relationships_and_pin_conflict(self):
+        import asyncio
+        from pi_platform.adapters.ui.composition import build_ui_service
+        from pi_platform.cli.main import _bootstrap_and_index_target, _build_embedded_mcp_and_a2a
+
+        target = self.root
+        (target / 'requirements.txt').write_text(
+            'requests==1.0\nrequests==2.0\npytest==8.0\npytest==8.0.0\n'
+            'idna==2; os_name == "posix"\nidna==3; os_name == "nt"\n', encoding='utf-8')
+        (target / 'pom.xml').write_text(
+            '<project><artifactId>example</artifactId><dependencies><dependency>'
+            '<groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version>'
+            '</dependency></dependencies></project>', encoding='utf-8')
+        (target / 'library.py').write_text('def example(): return True\n', encoding='utf-8')
+        service, ready = build_ui_service(repo_root=target, cache_root=self.cache(), defer_runtime=True)
+        _bootstrap_and_index_target(target, service=service, readiness=ready, cache_root=self.cache())
+        server, _, _, _ = _build_embedded_mcp_and_a2a(
+            target=target, cache_root=self.cache(), service=service, readiness=ready)
+
+        def call(name, **args):
+            result = asyncio.run(server.call_tool('project.' + name, args))
+            self.assertTrue(result['ok'], result)
+            return result
+
+        for name in ('requests', 'junit:junit'):
+            refs = call('find_references', symbol=name)['references']
+            self.assertIn('DEPENDS_ON', {row.get('relation', {}).get('family') for row in refs})
+        graph = service._retrieval.handle.graph
+        for label, relation in (('requirements.txt', 'DEPENDS_ON'), ('library.py', 'CONTAINS')):
+            edges = graph.expand(graph.ids_named(label), hops=1).expandedRelations
+            self.assertIn(relation, {edge.family for edge in edges})
+        conflicts = call('get_conflicts')['conflicts']
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(conflicts[0]['relation']['family'], 'CONFLICTS_WITH')
+        self.assertEqual(conflicts[0]['citation']['path'], 'requirements.txt')
+
 
 
 def load_tests(loader, tests, pattern):

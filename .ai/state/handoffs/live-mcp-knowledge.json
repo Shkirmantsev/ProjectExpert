@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Full index readiness stays false while a partial Git generation serves requests"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Reviewed docs, OpenSpec, local acceptance results and artifact manifest"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-08T22:29:16+00:00",
+    "id": "live-mcp-knowledge",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-08T23:00:18+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Usable imported generation, real evidence tools and live Wiki indexing"
+    ],
+    "goal": "Keep published MCP knowledge available while importing Git and updating local Wiki",
+    "openspec_change": "keep-mcp-knowledge-live",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "OpenSpec 100 items passed, Wiki validation and rebuild passed, browser JavaScript tests and live HTTP/MCP smoke passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

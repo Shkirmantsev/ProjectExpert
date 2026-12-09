@@ -11,9 +11,9 @@ invariants that gate every call:
    `pi_platform.core.agent_integration.version_compatibility`.
 2. The §48 trusted approval boundary for write / materialise
    tools.
-3. The Phase 6 readiness gate — every call is rejected with
-   `RuntimeNotReadyError` when the runtime project knowledge
-   is not in a consistent state (hydrate / reconcile).
+3. The published-generation gate. Compatible snapshots may be read
+   during catch-up. Unavailable or incompatible generations are rejected
+   with `RuntimeNotReadyError`.
 
 The server exposes:
 
@@ -50,6 +50,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 
 from pi_platform.ports import (
+    MaterialisePort,
     KnowledgeReadinessPort,
     RuntimeNotReadyError,
     TrustedApprovalBoundary,
@@ -129,6 +130,8 @@ class ToolContext:
     #: deployment does not offer dependency research; the tools then
     #: report that instead of answering with a placeholder.
     dependency_research: Optional[object] = None
+    refresh_requested: Optional[Callable[[], None]] = None
+    materialise: Optional[MaterialisePort] = None
 
 
 # Default server identity used by both the MCP server and the
@@ -509,53 +512,52 @@ def _maybe_store_trace(
     return trace_id
 
 
+async def _published_evidence(ctx, arguments, operation, *, term=None, symbol_lookup=False):
+    from .published_evidence import lookup
+
+    retrieval = _published_retrieval(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if retrieval is None:
+        raise McpServerError("Published project evidence is unavailable in this deployment")
+    if term is not None and (not isinstance(term, str) or not term.strip() or len(term) > 512):
+        raise McpServerError("Expected a non-empty identifier of at most 512 characters")
+    limit = max(1, min(100, int(_optional(arguments, "limit", 25))))
+    requested = _optional(arguments, "project_version")
+    handle, stale = retrieval.pin(requested_version=requested)
+    evidence = lookup(handle, operation, term=term or "", limit=limit,
+                      scope=_optional(arguments, "scope") or "", symbol_lookup=symbol_lookup)
+    serving = retrieval.serving_version(handle, stale, requested_version=requested)
+    return {"ok": True, **evidence, "serving_version": serving}
+
+
 async def _tool_get_entity(ctx: ToolContext,
                            arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx, published_search=True)
     entity_id = _require(arguments, "entity_id")
-    project_version = _optional(arguments, "project_version")
-    retrieval = _published_retrieval(ctx)
-    if retrieval is not None:
-        handle, stale = retrieval.pin(requested_version=project_version)
-        expansion = handle.graph.expand([entity_id], hops=1) if handle.graph is not None else None
-        serving = retrieval.serving_version(handle, stale, requested_version=project_version)
-        return {"ok": True, "entity_id": entity_id, "project_version": _serialise(project_version),
-                "evidence": _serialise(getattr(expansion, "expandedEntities", ())),
-                "relations": _serialise(getattr(expansion, "expandedRelations", ())),
-                "serving_version": serving}
-    provenance = ctx.readiness.snapshot()
-    return {"ok": True, "entity_id": entity_id,
-            "project_version": _serialise(project_version),
-            "provenance": _serialise(provenance),
-            "evidence": [], "evidence_text": "not implemented"}
+    result = await _published_evidence(ctx, arguments, "entity", term=entity_id)
+    return {**result, "entity_id": entity_id, "project_version": _optional(arguments, "project_version")}
 
 
 async def _tool_get_component(ctx: ToolContext,
                               arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    return await _tool_get_entity(
-        ctx, {"entity_id": _require(arguments, "component_uri"),
-              **arguments})
+    return await _tool_get_entity(ctx, {**arguments, "entity_id": _require(arguments, "component_uri")})
 
 
 async def _tool_get_requirement(ctx: ToolContext,
                                 arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    return await _tool_get_entity(
-        ctx, {"entity_id": _require(arguments, "requirement_id"),
-              **arguments})
+    return await _tool_get_entity(ctx, {**arguments, "entity_id": _require(arguments, "requirement_id")})
 
 
 async def _tool_get_spec(ctx: ToolContext,
                         arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    return await _tool_get_entity(
-        ctx, {"entity_id": _require(arguments, "spec_id"), **arguments})
+    spec_id = _require(arguments, "spec_id")
+    result = await _published_evidence(ctx, arguments, "spec", term=spec_id)
+    return {**result, "spec_id": spec_id, "entity_id": spec_id,
+            "project_version": _optional(arguments, "project_version")}
 
 
 async def _tool_get_architecture(ctx: ToolContext,
                                  arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True,
-            "architecture": {"note": "Wiki architecture index"}}
-
+    return await _published_evidence(ctx, arguments, "architecture", term=_optional(arguments, "section"))
 
 def _research(ctx: ToolContext):
     """Return the research service or raise a typed error."""
@@ -616,7 +618,9 @@ async def _tool_get_dependency(ctx: ToolContext,
     analysis.
     """
 
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if (retrieval := _published_retrieval(ctx)) is not None:
+        retrieval.pin()
     group = _require(arguments, "group")
     artifact = _require(arguments, "artifact")
     version = _require(arguments, "version")
@@ -665,7 +669,9 @@ async def _tool_get_dependency(ctx: ToolContext,
 
 async def _tool_dependency_tree(ctx: ToolContext,
                                 arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if (retrieval := _published_retrieval(ctx)) is not None:
+        retrieval.pin()
     from pi_platform.core.research.policy import ResearchLimits
     from pi_platform.ports.research.dependency_research import DependencyTreeRequest
 
@@ -691,7 +697,9 @@ async def _tool_dependency_tree(ctx: ToolContext,
 
 async def _tool_dependency_search(ctx: ToolContext,
                                   arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if (retrieval := _published_retrieval(ctx)) is not None:
+        retrieval.pin()
     from pi_platform.ports.research.dependency_research import DependencySearchRequest
 
     service = _research(ctx)
@@ -710,7 +718,9 @@ async def _tool_dependency_search(ctx: ToolContext,
 
 async def _tool_dependency_read(ctx: ToolContext,
                                 arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if (retrieval := _published_retrieval(ctx)) is not None:
+        retrieval.pin()
     from pi_platform.ports.research.dependency_research import DependencyReadRequest
 
     service = _research(ctx)
@@ -731,7 +741,9 @@ async def _tool_dependency_read(ctx: ToolContext,
 
 async def _tool_dependency_acquire(ctx: ToolContext,
                                    arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+    await _enforce_readiness(ctx, published_search=True)
+    if (retrieval := _published_retrieval(ctx)) is not None:
+        retrieval.pin()
     from pi_platform.ports.research.dependency_research import DependencyAcquireRequest
 
     service = _research(ctx)
@@ -749,26 +761,27 @@ async def _tool_dependency_acquire(ctx: ToolContext,
 
 async def _tool_find_implementation(ctx: ToolContext,
                                     arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True, "requirement_id":
-            _optional(arguments, "requirement_id"),
-            "implementations": []}
+    requirement = _optional(arguments, "requirement_id")
+    symbol = _optional(arguments, "symbol")
+    if not (requirement or symbol) or (requirement and symbol):
+        raise McpServerError("Supply either requirement_id or symbol")
+    result = await _published_evidence(ctx, arguments, "implementations", term=requirement or symbol,
+                                       symbol_lookup=bool(symbol))
+    return {**result, "requirement_id": requirement, "symbol": symbol}
 
 
 async def _tool_trace_requirement(ctx: ToolContext,
                                  arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True, "requirement_id":
-            _optional(arguments, "requirement_id"),
-            "trace": []}
+    requirement = _require(arguments, "requirement_id")
+    result = await _published_evidence(ctx, arguments, "trace", term=requirement)
+    return {**result, "requirement_id": requirement}
 
 
 async def _tool_find_references(ctx: ToolContext,
                                 arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True, "symbol":
-            _optional(arguments, "symbol"),
-            "references": []}
+    symbol = _require(arguments, "symbol")
+    result = await _published_evidence(ctx, arguments, "references", term=symbol)
+    return {**result, "symbol": symbol}
 
 
 async def _tool_get_project_version(ctx: ToolContext,
@@ -792,15 +805,13 @@ async def _tool_get_project_version(ctx: ToolContext,
 
 async def _tool_get_conflicts(ctx: ToolContext,
                               arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True, "conflicts": []}
+    return await _published_evidence(ctx, arguments, "conflicts")
 
 
 async def _tool_get_stale_knowledge(ctx: ToolContext,
                                     arguments: Mapping[str, Any]
                                     ) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
-    return {"ok": True, "stale_fact_ids": []}
+    return await _published_evidence(ctx, arguments, "stale")
 
 
 async def _tool_build_task_context(ctx: ToolContext,
@@ -826,59 +837,35 @@ async def _tool_build_task_context(ctx: ToolContext,
 async def _tool_materialize_knowledge(ctx: ToolContext,
                                        arguments: Mapping[str, Any]
                                        ) -> Mapping[str, Any]:
-    # Phase 6 prerequisite 1: trust the boundary.
     await _enforce_readiness(ctx)
     approval_id = _require(arguments, "approval_id")
-    from pi_platform.ports import ApprovalRequest
-    from pi_platform.core.sync import MaterialiseService
-    repo_root = ctx.repo_root or Path(arguments.get("repo_root", os.getcwd()))
-    cache_root = ctx.cache_root or Path(arguments.get(
-        "cache_root", str(repo_root / "cache")))
-    change_ids = tuple(arguments.get("change_ids") or ())
-    grant = ctx.boundary.verify(
-        ApprovalRequest(action="materialise",
-                        repo_root=str(repo_root.resolve()),
-                        change_ids=change_ids),
-        approval_id,
+    staging_id = _optional(arguments, "staging_id")
+    if not staging_id:
+        raise McpServerError("Supply the staging_id of a reviewed Git export")
+    if ctx.repo_root is None or ctx.cache_root is None or ctx.materialise is None:
+        raise McpServerError("Materialisation requires a configured repository, cache and publisher")
+
+    report = ctx.materialise.publish_active_index(
+        ctx.repo_root, cache_root=ctx.cache_root, staging_id=staging_id, approval_token=approval_id,
     )
-    log.info(
-        "materialise authorised: issuer=%s not_after=%s",
-        grant.issuer, grant.not_after,
-    )
-    # The actual MaterialiseService call is wired by the CLI
-    # entry point; here we report the verified grant so the CLI
-    # can call MaterialiseService.materialise_durable_changes
-    # with the boundary-checked approval.
-    return {"ok": True,
-            "grant": {
-                "issuer": grant.issuer,
-                "notBefore": grant.not_before,
-                "notAfter": grant.not_after,
-            },
-            "repo_root": str(repo_root),
-            "cache_root": str(cache_root),
-            "change_ids": list(change_ids)}
+    return {"ok": True, "report": report}
 
 
 async def _tool_refresh_sources(ctx: ToolContext,
-                                arguments: Mapping[str, Any]
-                                ) -> Mapping[str, Any]:
-    await _enforce_readiness(ctx)
+                                arguments: Mapping[str, Any]) -> Mapping[str, Any]:
     approval_id = _require(arguments, "approval_id")
     from pi_platform.ports import ApprovalRequest
-    repo_root = ctx.repo_root or Path(arguments.get("repo_root", os.getcwd()))
-    grant = ctx.boundary.verify(
-        ApprovalRequest(action="refresh_sources",
-                        repo_root=str(repo_root.resolve()),
-                        change_ids=()),
+
+    if ctx.repo_root is None or ctx.refresh_requested is None:
+        raise McpServerError("Incremental refresh is unavailable in this deployment")
+    ctx.boundary.verify(
+        ApprovalRequest(action="refresh_sources", repo_root=str(ctx.repo_root.resolve()), change_ids=()),
         approval_id,
     )
-    return {"ok": True,
-            "grant": {
-                "issuer": grant.issuer,
-                "notBefore": grant.not_before,
-                "notAfter": grant.not_after,
-            }}
+    if arguments.get("sources"):
+        raise McpServerError("Source subsets are unsupported; refresh automatically processes the repository delta")
+    ctx.refresh_requested()
+    return {"ok": True, "state": "queued"}
 
 
 async def _tool_describe_capabilities(ctx: ToolContext,
@@ -1053,7 +1040,6 @@ async def _tool_wiki_write_page(ctx: ToolContext,
     dependency_notes = _optional(arguments, "dependency_notes") or ()
     try:
         wiki = _wiki(ctx)
-        wiki.ensure_scaffold()
         result = wiki.write_page(
             relative_path=str(path),
             title=str(title),
@@ -1064,16 +1050,19 @@ async def _tool_wiki_write_page(ctx: ToolContext,
             source=source,
             dry_run=dry_run,
             expected_revision=(str(expected_revision)
-                               if expected_revision else None),
+                               if expected_revision is not None else None),
             dependency_notes=tuple(
                 note for note in dependency_notes if isinstance(note, Mapping)),
         )
     except LlmWikiError as exc:
         return {"ok": False, "error": str(exc)}
-    result["note"] = (
-        "The page becomes part of the searchable corpus on the next "
-        "project refresh."
-    )
+    if result.get("written"):
+        if ctx.refresh_requested is not None:
+            ctx.refresh_requested()
+            result["retrieval_index_state"] = "queued"
+            result["note"] = "Page stored. The incremental search update was queued."
+        else:
+            result["note"] = "Page stored. Update the local index to make it searchable."
     return result
 
 

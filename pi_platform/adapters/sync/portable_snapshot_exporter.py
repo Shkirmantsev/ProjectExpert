@@ -23,6 +23,8 @@ def _active(db):
     row = db.execute("SELECT value FROM schema_meta WHERE key='active_job'").fetchone()
     if not row or db.execute('SELECT state FROM index_jobs WHERE job_id=?', row).fetchone() != ('published',):
         raise PortableSnapshotError('No published resumable generation to export')
+    if db.execute("SELECT 1 FROM index_stages WHERE job_id=? AND stage='portable-catchup'", row).fetchone():
+        raise PortableSnapshotError('Finish the local index update before exporting imported knowledge')
     if _partial_coverage(db, row[0]) and os.environ.get('PI_INDEX_REQUIRE_COMPLETE', '1') != '0':
         raise PortableSnapshotError('Local index has skipped sources; strict Git export requires complete coverage')
     return row[0]

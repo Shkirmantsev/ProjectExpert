@@ -602,6 +602,7 @@ def _viewer_index_status(status):
     public = {
         "source_coverage": {key: coverage[key] for key in ("eligible", "indexed", "skipped") if key in coverage},
         "indexed_wiki_pages": retrieval.get("indexed_wiki_pages", 0),
+        "portable_catchup": retrieval.get("portable_catchup"),
         "indexing_progress": {
             "state": progress.get("state"),
             "embedding_lanes": progress.get("embedding_lanes"),
@@ -634,7 +635,8 @@ def _post_route(
                 text=str(body.get("text", "")), top_k=int(body.get("top_k", 10)), filters=body.get("filters"),
             ))
             return QueryResult(mode="RETRIEVAL", results=result.results,
-                               provenance=result.results, budget_used=result.budget_used, serving_version=result.serving_version)
+                               provenance=result.results, budget_used=result.budget_used, serving_version=result.serving_version,
+                               explanations=result.explanations)
         return server.service.query(
             actor,
             QueryRequest(

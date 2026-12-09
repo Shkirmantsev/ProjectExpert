@@ -24,19 +24,24 @@ codes and a new authorisation gate are defined.
 
 ### Requirement: MCP retrieval tools fail closed during refresh
 
-The MCP retrieval tools (`kb_search`, `kb_query`,
-`task_context_build` and any future retrieval tool) MUST return
-a structured `refreshing` or `not_ready` result while a
-reconciliation is in progress. The tools MUST NOT serve the
-previous branch evidence as if it were the current branch.
+MCP retrieval tools MUST serve a compatible published generation and its
+freshness during a same-checkout refresh. They MUST return a structured
+`refreshing` or `not_ready` result for an unavailable or incompatible
+generation, and MUST identify the refresh job when one exists.
+
+#### Scenario: a compatible published generation is refreshing
+
+Given a refresh for the same checkout and retrieval policy
+When an MCP client requests project evidence
+Then the response includes the serving generation and its freshness
 
 #### Scenario: kb_search returns refreshing during reconciliation
 
-Given a reconciliation for the active project is in progress
+Given a branch change and no compatible publication for the new checkout
 When the MCP client calls `kb_search`
-Then the response carries a structured `refreshing` result
-And the previous branch evidence is not returned
-And the response identifies the active refresh job identifier.
+Then the response carries a structured readiness error
+And the previous branch evidence is withheld
+And the response identifies the active refresh job identifier when available.
 
 ### Requirement: MCP retrieval uses the unified production composition
 

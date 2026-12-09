@@ -5,7 +5,11 @@ deployment certification. The current branch and existing indexer are retained.
 
 ## Operator flow
 
-1. **Restore knowledge from Git** imports compatible complete source results and
+Normal startup can open compatible imported evidence before the local index
+finishes updating. The explicit **Restore saved index** operation has the
+stricter contract below.
+
+1. **Restore saved index** imports compatible complete source results and
    vectors without scheduling parsers, OCR or embedding requests. Derived indexes
    activate only when current inputs are complete. Missing inputs return
    `requires-reindex`; checkpoints and previous activation remain retained.

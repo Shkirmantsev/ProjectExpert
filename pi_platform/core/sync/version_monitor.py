@@ -167,15 +167,15 @@ def _project_ref(root, managed):
         branch = str(vcs.get("branch") or "")
     elif (root / ".git").exists():
         result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=False,
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True, encoding="utf-8", errors="surrogateescape", check=False,
         )
         if result.returncode:
             raise RuntimeError(f"Cannot read target Git HEAD: {result.stderr.strip()}")
         head = result.stdout.strip()
         result = subprocess.run(
-            ["git", "-C", str(root), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            capture_output=True, text=True, check=False,
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, encoding="utf-8", errors="surrogateescape", check=False,
         )
         branch = result.stdout.strip() if result.returncode == 0 else "HEAD"
     return head, branch
@@ -375,6 +375,18 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                 self._failure = None
                 self._failure_path.unlink(missing_ok=True)
             return event
+
+    def restore(self, restore):
+        """Serialize explicit restore with polling and accept only a complete result."""
+        with self._tick_lock:
+            result, published = restore()
+            if published is not None:
+                self._previous = published
+                self._pending_edit = None
+                if self._failure is not None:
+                    self._failure = None
+                    self._failure_path.unlink(missing_ok=True)
+            return result
 
     def _persist_failure(self):
         self._failure_path.parent.mkdir(parents=True, exist_ok=True)
