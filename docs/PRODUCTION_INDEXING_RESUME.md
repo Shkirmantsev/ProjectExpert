@@ -176,11 +176,14 @@ pre-authorized endpoints, exact live identities and distinct physical devices.
 Their document-workload benchmark requires numerical, individual and combined
 top-k parity plus repeated combined throughput above all standalone samples.
 Dispatch bounds in-flight work, preserves order and retries only missing work.
-`PI_EMBED_MULTI_BACKEND` defaults to `0` and gates explicit construction of
-this adapter. Setting it alone does not provision endpoints or change production
-wiring. The standard Linux and Windows paths build one embedding model using
-the selected endpoint. In explicit multi-endpoint integrations, queries and
-media remain on the primary endpoint.
+Linux and Windows managed Auto can provide independent routes to the adapter
+for document cache misses. The indexer qualifies the available combinations
+using repeated timed trials, after at least 1,024 uncached text requests on a
+cold decision. The same embedding identity, durable cache, bounded warmup and
+generation publication apply with any number of workers. Queries and media
+remain on the primary endpoint. Set `PI_EMBED_MULTI_BACKEND=0` to use only the
+primary route. Strict restore and cache-only updates generate no benchmark
+vectors.
 
 Release remains blocked on actual packaged SQLite safety verification, real
 pinned llama batching/tokenizer and Docling offline smoke, complete licensed OCI

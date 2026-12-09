@@ -357,10 +357,7 @@ The accepted UI, semantic-index, USearch and portable inference capabilities
 include managed local browser administration without an operator-configured
 API token, grouped dense writes, validated warm opens, bounded work for
 approved document endpoints and a short verified Windows asset cache. The
-phase is archived as `2026-11-24-improve-embedding-local-admin`. The shipped
-launchers still wire one embedding backend. Concurrent document embeddings
-across CPU, discrete GPU and iGPU require production integration and physical
-acceptance on Windows/Rancher and Linux.
+phase is archived as `2026-11-24-improve-embedding-local-admin`.
 
 ## Optional UI token on all interfaces — 2026-11-24
 
@@ -387,3 +384,12 @@ graph and retrieval capabilities cover canonical dependency relations and
 visible graph-stage diagnostics. MCP reports cited conflicts and queues
 incremental semantic indexing after curated Wiki writes. The change is archived as
 `2026-12-09-keep-mcp-knowledge-live`.
+
+## Managed parallel document embedding — 2026-12-09
+
+Managed Auto can qualify independent CPU, CUDA and integrated Vulkan
+document workers on Linux and Windows. The primary route handles queries
+and media. The UI shows Multi-device after compatible workers complete
+independent document batches. The runtime and web UI requirements are
+archived as `2026-12-09-enable-multi-device-embedding`. Physical throughput
+acceptance remains hardware-dependent.

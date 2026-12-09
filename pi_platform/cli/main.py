@@ -451,8 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
                                      help="warm-up requests (default: 5)")
     inference_benchmark.add_argument("--timeout", type=float, default=120.0,
                                      help="per-request timeout in seconds")
-    inference_benchmark.add_argument("--workload", choices=("query", "document"), default="query",
-                                     help="query latency or synthetic document throughput")
+    inference_benchmark.add_argument("--workload", choices=("query", "document", "document-pool"), default="query",
+                                     help="query latency, single-route or multi-device document throughput")
     inference_benchmark.add_argument("--batch-size", type=int, default=32,
                                      help="document inputs per measured batch (default: 32)")
     inference_benchmark.add_argument("--target", type=Path, default=None,
@@ -2565,6 +2565,7 @@ def _bootstrap_and_index_target_locked(
             target=target, cache_root=cache_root, inventory=merged_inv,
             previous_inventory=prev_inv, settings=settings, restore_only=restore_only, restore_partial=restore_partial,
             previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
+            managed_execution=managed_execution,
             cli_overrides={
                 **operator_overrides,
                 **({"embedding_model": model_alias} if model_alias else {}),

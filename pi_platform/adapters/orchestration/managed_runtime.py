@@ -187,6 +187,21 @@ def apply_selection(cache, model, requested, *, transport=transport, measure=_me
     cpu=BackendCandidate('cpu', True, 0, '')
     gpu=BackendCandidate(backend, True, 0, state.get('devices', ''))
     profile=select_profile([cpu, gpu], prefer=(backend, 'cpu') if requested == 'auto' else (requested,))
+    pool_primary = requested == 'auto' and bool(os.environ.get('PI_EMBED_POOL_PLAN'))
+    if pool_primary:
+        # Launcher Auto already measured the primary. Switching its physical
+        # device here could duplicate a document worker on that same GPU.
+        planned_backend = os.environ.get('PI_INFERENCE_BACKEND')
+        planned_device = os.environ.get('PI_GPU_DEVICE', '')
+        if planned_backend == 'cpu':
+            profile = select_profile([cpu], prefer=('cpu',))
+        elif profile.backend == planned_backend and planned_device:
+            profile = replace(profile, device=planned_device,
+                              fit_target_mib=int(os.environ.get('PI_EMBED_POOL_PRIMARY_FIT', '192')))
+        else:
+            pool_primary = False
+        if pool_primary:
+            profile = replace(profile, reason='Launcher-validated primary for queries and media')
     if requested not in ('auto', 'cpu') and profile.backend != requested:
         raise RuntimeError(f'Requested GPU backend {requested} has no usable device in this container. '
                            'Enable GPU passthrough and install the matching runtime, or select CPU/Auto.')
@@ -213,7 +228,7 @@ def apply_selection(cache, model, requested, *, transport=transport, measure=_me
             quality_validated=backend == "cpu",
             quality_reason="GPU fixed-probe parity has not been checked" if backend != "cpu" else "",
         ))
-    if requested == 'auto' and profile.backend != 'cpu':
+    if requested == 'auto' and profile.backend != 'cpu' and not pool_primary:
         transport('PUT', {'device':'none', 'fit_target':192})
         try:
             collect('cpu')
@@ -274,6 +289,6 @@ def capabilities():
     return dict(models=models, managed_control=managed,
         devices=devices,
         message=('Apply restarts the embedding process, verifies its health and rebuilds the index. '
-                 'Auto compares CPU and available GPU latency; GPU uses a CPU projector (Hybrid).'
+                 'Auto compares query performance and can qualify independent document workers on substantial index updates.'
                  if managed else 'Remote runtime has no live controller. Change its host deployment to switch hardware, '
                  'or upgrade the managed deployment kit. Native Transformers uses the selected device directly.'))

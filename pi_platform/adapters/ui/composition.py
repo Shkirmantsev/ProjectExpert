@@ -731,14 +731,22 @@ class PublishedRetrieval:
         runtime, version = (handle.runtime, handle.version) if handle else (None, None)
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
         progress = indexing_progress(self.indexing_state_path) if self.indexing_state_path else {}
+        from pi_platform.adapters.ui.execution_status import document_execution_status, embedding_execution_status
+        from pi_platform.adapters.orchestration.managed_runtime import load_json, observed_execution
+        pool = {}
+        if self.indexing_state_path and progress.get('job_id'):
+            pool = load_json(self.indexing_state_path.parent / 'document-pool.json')
+            if pool.get('job_id') != progress['job_id']:
+                pool = {}
         if runtime is None:
-            return {'indexing_progress': progress} if progress else {}
-        from pi_platform.adapters.ui.execution_status import embedding_execution_status
-        from pi_platform.adapters.orchestration.managed_runtime import observed_execution
+            return {**({'indexing_progress': progress} if progress else {}),
+                    **({'execution': document_execution_status(embedding_execution_status(None), pool)}
+                       if pool else {})}
         saved = runtime.extra.get("managed_execution")
+        primary = observed_execution(saved) if saved else embedding_execution_status(runtime.embedding_model)
         return {"indexing_progress": progress,
                 "serving_generation": version.active_index_generation if version else None,
-                "target_index_job": progress.get("job_id"), "execution": observed_execution(saved) if saved else embedding_execution_status(runtime.embedding_model),
+                "target_index_job": progress.get("job_id"), "execution": document_execution_status(primary, pool) if pool else primary,
                 **runtime.multi_stage_retrieval.stats(), **runtime.stage_report(),
                 "source_failures": list(runtime.extra.get("source_failures", ())),
                 "source_coverage": runtime.extra.get("source_coverage", {}),

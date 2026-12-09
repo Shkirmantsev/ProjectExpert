@@ -24,6 +24,7 @@ callable or an object exposing ``add_route(path, method, handler)``).
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import threading
 from dataclasses import dataclass
@@ -377,7 +378,11 @@ class RetrievalAdminRoutes:
         )
         if denied is not None:
             return denied
-        return RouteResponse.ok(self.current_settings().as_dict())
+        settings = self.current_settings().as_dict()
+        if os.environ.get('PI_EMBED_POOL_PLAN') and settings['embedding_model_alias'] == 'gemma':
+            from pi_platform.adapters.orchestration.managed_runtime import load_json, selection_path
+            settings['device'] = load_json(selection_path(self.target_repo)).get('embedding_device', 'auto')
+        return RouteResponse.ok(settings)
 
     def handle_put_retrieval(self, body: Any = None) -> RouteResponse:
         """``PUT /api/v1/admin/retrieval`` — update the settings.

@@ -263,7 +263,8 @@ same name in your shell for a single run:
 | `PI_CONTROL_PORT` | `8765` | The port you open in the browser. |
 | `PI_BIND_HOST` | `127.0.0.1` | The interface the service listens on. Keep it on loopback unless you really mean to expose it. |
 | `PI_EMBEDDING_MODEL` | `gemma` | `gemma` uses the packaged EmbeddingGemma 2 runtime. `gemma-torch` selects the native PyTorch binding. |
-| `PI_ACCELERATOR` | `auto` | Selects one embedding backend. `auto` validates GPU candidates against CPU and falls back to CPU when no GPU candidate passes. Explicit choices are `cpu`, `vulkan` and `cuda`. |
+| `PI_ACCELERATOR` | `auto` | Selects a primary embedding backend. The managed kit can qualify independent CPU, CUDA and Vulkan workers for substantial text indexing. Explicit `cpu`, `vulkan` and `cuda` select a single backend. |
+| `PI_EMBED_MULTI_BACKEND` | enabled in Auto | Set to `0` to keep automatic primary selection and disable document workers. |
 | `PI_GPU_DEVICE` | auto-detected | Pins one device, for example `Vulkan1`. It is honoured only when the runtime actually reports that device. |
 | `PI_DOCLING_ENABLED` | `1` | PDF, table and OCR parsing. Set it to `0` to skip that work. |
 | `PI_INDEX_REQUIRE_COMPLETE` | `1` for direct launches | Direct scripts and Compose use this setting. Make uses `ALLOW_SKIPPED_SOURCES`, which defaults to `1`. |
@@ -273,9 +274,11 @@ same name in your shell for a single run:
 
 Stop and start the service after changing the port or the model.
 
-In the managed kit, **Hybrid** means one GPU backend with the multimodal
-projector on CPU. Parallel embedding across CPU, discrete GPU and iGPU is
-unavailable through standard deployment settings.
+**Auto** is the requested policy. **Multi-device (CPU + CUDA + Vulkan)** shows
+the workers that have completed independent text batches in the current index
+job. The kit can choose a faster subset. **Hybrid** describes a primary GPU
+backend with the multimodal projector on CPU. Queries and media use the primary
+route.
 
 Keep workspace tokens and provider keys out of Git. An operator can supply
 `PI_UI_TOKEN` through a private environment. Optional chat credentials are

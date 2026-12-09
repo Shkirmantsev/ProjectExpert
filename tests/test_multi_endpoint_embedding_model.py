@@ -158,3 +158,98 @@ class MultiEndpointTests(unittest.TestCase):
         endpoint=replace(self.endpoints[1],model=bad)
         with self.assertRaisesRegex(EmbeddingModelError,'parity failed'):
             benchmark_document_endpoints((self.endpoints[0],endpoint),docs,queries,batch_size=1)
+
+    def test_rate_trials_repeat_the_corpus_to_reach_the_minimum_duration(self):
+        docs = [EmbeddingRequest(text, EmbeddingRole.DOCUMENT) for text in ['a', 'b', 'c', 'd']]
+        queries = [EmbeddingRequest(text, EmbeddingRole.QUERY) for text in ['a', 'c']]
+        clock = iter(range(100))
+        observed = benchmark_document_endpoints(self.endpoints, docs, queries, batch_size=1,
+                                                clock=lambda: next(clock), min_trial_seconds=5)
+        self.assertEqual(observed.standalone_per_second, {'0': (4.,)*3, '1': (4.,)*3})
+        # 6 probe requests and 60 timed standalone requests per worker, plus
+        # their share of 64 mixed requests. A one-corpus timing cannot pass.
+        self.assertEqual(sum(len(port.embed_request_calls) for port in self.models), 196)
+
+    def test_cancelled_calibration_does_not_start_the_next_batch(self):
+        from concurrent.futures import CancelledError
+
+        stopped = threading.Event()
+        token = type('Token', (), {'is_cancelled': lambda self: stopped.is_set()})()
+        real_embed = self.models[0].embed_requests
+
+        def finish_first_batch(requests):
+            vectors = real_embed(requests)
+            stopped.set()
+            return vectors
+
+        docs = [EmbeddingRequest(text, EmbeddingRole.DOCUMENT) for text in ['a', 'b', 'c', 'd']]
+        queries = [EmbeddingRequest(text, EmbeddingRole.QUERY) for text in ['a', 'c']]
+        with patch.object(self.models[0], 'embed_requests', side_effect=finish_first_batch):
+            with self.assertRaises(CancelledError):
+                benchmark_document_endpoints(self.endpoints, docs, queries, batch_size=1, cancellation=token)
+        self.assertEqual(len(self.models[0].embed_request_calls), 1)
+        self.assertEqual(self.models[1].embed_request_calls, [])
+
+    def test_auto_picks_two_faster_workers_when_three_reduce_throughput(self):
+        third = CountingEmbeddingModel(profile=EMBEDDINGGEMMA2_512)
+        endpoints = self.endpoints + (EmbeddingEndpoint(
+            '2', third, 'runtime-2', 'pinned-model', ('device-2',), lambda: ('runtime-2', 'pinned-model')),)
+        docs = [EmbeddingRequest(text, EmbeddingRole.DOCUMENT) for text in ['a', 'b', 'c', 'd']]
+        queries = [EmbeddingRequest(text, EmbeddingRole.QUERY) for text in ['a', 'c']]
+        # Three standalone profiles, the triple, then each pair. The first
+        # pair is faster than every standalone and the triple.
+        elapsed = [10.]*9 + [12.]*3 + [5.]*3 + [7.]*3 + [8.]*3
+        ticks = iter(value for duration in elapsed for value in (0., duration))
+        report = {}
+        names, evidence = benchmark_document_endpoints(
+            endpoints, docs, queries, batch_size=1, clock=lambda: next(ticks),
+            select_fastest=True, measurements=report,
+        )
+        self.assertEqual(names, ('0', '1'))
+        self.assertEqual(evidence.combined_per_second, (.8,)*3)
+        self.assertEqual(set(report['combined_per_second']), {'0+1+2', '0+1', '0+2', '1+2'})
+
+    def test_adaptive_dispatch_gives_a_slower_worker_a_smaller_first_batch(self):
+        evidence = replace(self.evidence, batch_size=4, adaptive_batches=True,
+                           standalone_per_second={'0': (5.,)*3, '1': (10.,)*3})
+        model = MultiEndpointEmbeddingModel(self.endpoints, evidence, batch_size=4, enabled=True)
+        originals = [port.embed_requests for port in self.models]
+        with patch.object(self.models[0], 'embed_requests', wraps=originals[0]) as slower, \
+                patch.object(self.models[1], 'embed_requests', wraps=originals[1]) as faster:
+            texts = list(map(str, range(8)))
+            result = model.embed_batch(texts)
+        self.assertEqual(len(slower.call_args_list[0].args[0]), 2)
+        self.assertEqual(len(faster.call_args_list[0].args[0]), 4)
+        self.assertEqual(result, [self.models[0]._deterministic_vector(text) for text in texts])
+
+    def test_adaptive_dispatch_updates_batch_sizes_from_live_work(self):
+        from pi_platform.adapters.retrieval.multi_endpoint_embedding_model import _vectors
+
+        evidence = replace(self.evidence, batch_size=4, adaptive_batches=True,
+                           standalone_per_second={'0': (5.,)*3, '1': (10.,)*3})
+        model = MultiEndpointEmbeddingModel(self.endpoints, evidence, batch_size=4, enabled=True)
+        sizes = {'0': [], '1': []}
+
+        def timed(endpoint, requests, profile):
+            sizes[endpoint.name].append(len(requests))
+            return _vectors(endpoint, requests, profile), .01 if endpoint.name == '0' else 1.
+
+        with patch('pi_platform.adapters.retrieval.multi_endpoint_embedding_model._timed_vectors',
+                   side_effect=timed):
+            model.embed_batch(['a', 'b', 'c', 'd', 'e', 'f'])
+            model.embed_batch(['g', 'h', 'i', 'j', 'k'])
+        self.assertEqual(sizes, {'0': [2, 4], '1': [4, 1]})
+
+    def test_two_failed_document_workers_only_retry_unfinished_text_on_primary(self):
+        primary = CountingEmbeddingModel(profile=EMBEDDINGGEMMA2_512)
+        emergency = EmbeddingEndpoint('cpu', primary, 'cpu-runtime', 'pinned-model',
+                                      ('cpu',), lambda: ('cpu-runtime', 'pinned-model'))
+        model = MultiEndpointEmbeddingModel(self.endpoints, self.evidence, batch_size=1,
+                                            enabled=True, emergency=emergency)
+        with patch.object(self.models[1], 'embed_requests', side_effect=EmbeddingModelError('offline')):
+            result = model.embed_batch(['old', 'new'])
+            self.assertEqual(len(result), 2)
+        with patch.object(self.models[0], 'embed_requests', side_effect=EmbeddingModelError('offline')):
+            result = model.embed_batch(['next'])
+        self.assertEqual(result, [primary._deterministic_vector('next')])
+        self.assertEqual(model.completed_workers, ('cpu',))

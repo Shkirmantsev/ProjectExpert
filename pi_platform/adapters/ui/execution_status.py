@@ -3,8 +3,18 @@ import os
 from urllib.parse import urlparse
 
 
+def document_execution_status(primary, pool):
+    """Describe participants whose work completed in the current index job."""
+    devices = [backend.upper() if backend != 'vulkan' else 'Vulkan'
+               for backend in pool.get('devices', ())]
+    result = {**primary, 'document_pool': pool, 'requested_device': 'auto'}
+    if len(devices) >= 2 and pool.get('state') in {'active', 'degraded'}:
+        result.update(mode='Multi-device', primary_mode=primary['mode'], devices=devices)
+    return result
+
+
 def embedding_execution_status(model):
-    stats = model.stats()
+    stats = model.stats() if model is not None else {'backend': 'llama.cpp', 'requested_device': 'auto'}
     requested = stats.get('requested_device', 'unknown')
     actual = stats.get('effective_device')
     if actual:

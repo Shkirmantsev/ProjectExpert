@@ -7,6 +7,7 @@ $global:Calls = New-Object 'System.Collections.Generic.List[string]'
 $global:StartExit = 0
 $global:ComposeModel = $null
 $global:ComposeDevice = $null
+$global:PoolFixture = $false
 function global:docker {
     $commandLine = $args -join ' '
     $global:Calls.Add($commandLine)
@@ -14,6 +15,12 @@ function global:docker {
     if ($commandLine -match '^compose .* port production 8765$') {
         # The published port differs from the configured URL printed by start.ps1.
         return '0.0.0.0:9123'
+    }
+    if ($global:PoolFixture -and $commandLine -match 'inference benchmark') {
+        return '{"median_ms":10}'
+    }
+    if ($global:PoolFixture -and $commandLine -match 'inference plan') {
+        return '{"ok":true,"backend":"cuda","device":"CUDA0","fit_target_mib":192}'
     }
     if ($commandLine -match 'up -d') {
         $global:LASTEXITCODE = $global:StartExit
@@ -128,6 +135,38 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     try { & (Join-Path $temp 'start.ps1') } catch { $failed = $true }
     if (-not $failed) { throw 'Bundle launcher ignored startup failure' }
     $global:StartExit = 0
+    @'
+function Get-ContainerCudaPlan($RequestedBackend) {
+    $cache = Join-Path $PSScriptRoot 'accelerator'
+    New-Item -ItemType Directory -Force -Path $cache | Out-Null
+    [IO.File]::WriteAllText((Join-Path $cache 'devices-cuda.txt'), '  CUDA0: NVIDIA GeForce')
+    return [pscustomobject]@{ok=$true;backend='cuda';device='CUDA0';fit_target_mib=192;transport='container';rejections=@()}
+}
+function Start-ContainerCudaRuntime($Plan) { return $true }
+'@ | Set-Content -LiteralPath (Join-Path $temp 'container-cuda.ps1')
+    @'
+param($Backend, [switch]$PoolWorker, $Port, $PlanPath)
+if ($Backend -ne 'vulkan' -or -not $PoolWorker -or $Port -ne 8771) { throw 'Wrong worker request' }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-Null
+@{backend='vulkan'; device='Vulkan1'; endpoint="http://172.20.0.1:$Port"; embeddingSmoke=@{ok=$true}} |
+    ConvertTo-Json | Set-Content -LiteralPath $PlanPath
+'@ | Set-Content -LiteralPath $setupPath
+    $global:PoolFixture = $true
+    $env:PI_ACCELERATOR = 'auto'
+    & (Join-Path $temp 'start.ps1')
+    $poolPlan = (Get-Content -LiteralPath (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json).documentPool
+    if ($poolPlan.cuda -ne 'primary' -or $poolPlan.vulkan -ne 'http://172.20.0.1:8771' -or
+        $poolPlan.cpu -ne 'http://embedding-cpu:8769') {
+        throw 'Auto did not publish independent CPU, CUDA and native Vulkan routes.'
+    }
+    if (-not ($global:Calls -match 'compose.embedding-pool-native.yaml.*up -d --pull never embedding-cpu$')) {
+        throw 'The Windows native Vulkan plan must start only the optional CPU container.'
+    }
+    & (Join-Path $temp 'stop.ps1')
+    if (-not ($global:Calls -match 'compose.embedding-pool.yaml.*--profile embedding-pool down$')) {
+        throw 'Stopping the kit did not address optional worker containers.'
+    }
+    $global:PoolFixture = $false
     & (Join-Path $repo 'scripts/Start-ProjectIntelligence.ps1') start -Target $temp -NoBrowser
     if (-not ($global:Calls -match '^compose --profile production up -d$')) {
         throw 'Source launcher failed to invoke docker compose as separate arguments'

@@ -195,11 +195,13 @@ GPU prerequisites, Windows lifecycle and firewall scope. Set PI_ACCELERATOR in
 
 GPU selection requires a usable runtime device and successful inference. Automatic
 selection requires a GPU route at least as fast as CPU on the calibration workload.
-The default fallback for unavailable or failed GPU routes is CPU. The kit selects
-one embedding backend. CPU, a discrete GPU and an iGPU cannot process independent
-embedding batches together in the standard deployment. Integrated GPUs require
-compatible Vulkan drivers. CPU thread counts and GPU fit margins come from
-the runtime plan. The fit margin reserves headroom. Docling OCR runs on CPU.
+The default fallback for unavailable or failed GPU routes is CPU. Auto can
+also qualify independent CPU, CUDA and integrated Vulkan text workers when the
+combination beats single-route throughput and produces compatible results.
+The primary remains responsible for queries and media. Integrated GPUs require
+compatible Vulkan drivers. The fit margin reserves device headroom. Docling OCR
+runs on CPU. See the [deployment guide](../distribution/deployment/README.md#parallel-document-embeddings)
+for the thresholds, UI labels and idle benchmark.
 The standalone application container uses `gemma-torch`; the deployment kit uses
 `gemma` with its managed GGUF service. Repository images and retained PDF figures
 are supported; audio/video repository ingestion is not exposed. Changing runtime

@@ -10,6 +10,7 @@ param(
     [ValidateRange(1,65535)][int]$Port = 8769,
     [switch]$RepairAssets,
     [switch]$AssetsOnly,
+    [switch]$PoolWorker,
     [string]$PlanPath
 )
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,12 @@ $lock = Get-Content (Join-Path $PSScriptRoot 'accelerator-lock.json') -Raw | Con
 $modelSpec = $lock.models.$Model
 if (-not $modelSpec) { throw "The deployment lock has no model record for '$Model'" }
 $cache = Join-Path $PSScriptRoot 'accelerator'
+if ($PoolWorker) {
+    if ($Backend -ne 'vulkan' -or $Model -ne 'gemma' -or $AssetsOnly -or $RepairAssets) {
+        throw 'Document worker requires the verified Vulkan runtime.'
+    }
+    $cache = Join-Path $cache 'pool-vulkan'
+}
 if (-not $PlanPath) { $PlanPath = Join-Path $cache 'plan.json' }
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
@@ -176,6 +183,15 @@ foreach ($candidate in $candidates) {
     if (-not $probe.ok) { throw $probe.reason }
     $text = $probe.stdout + "`n" + $probe.stderr
     $pinned = Get-WorkspaceValue 'PI_GPU_DEVICE'
+    if ($PoolWorker) {
+        $pinned = ''
+        $text = (($text -split '\r?\n') | Where-Object {
+            $_ -match '^\s*Vulkan[0-9]+:' -and $_ -match 'Intel|AMD|Radeon' -and
+            $_ -match 'INTEGRATED_GPU|INTEGRATED GPU' -and
+            $_ -notmatch 'NVIDIA|lavapipe|llvmpipe|SwiftShader|softpipe|software'
+        }) -join "`n"
+        if (-not $text) { throw 'native_device_not_found: no independent integrated Vulkan device was reported' }
+    }
     if ($pinned) {
         $match = [regex]::Match($text, '(?m)^\s*' + [regex]::Escape($pinned) + ':.*$')
         if ($match.Success) { $text = $match.Value }
@@ -277,9 +293,11 @@ $token = [IO.File]::ReadAllText($keyPath).Trim()
 if ($token.Length -lt 32) { throw 'Invalid runtime key file' }
 
 # Provision verified offline weights after the selected device has passed its probe.
-Get-VerifiedFile $modelSpec.model_filename (Join-Path $cache $modelSpec.model_filename) $modelSpec.model_sha256
-if ($modelSpec.projector_filename) {
-    Get-VerifiedFile $modelSpec.projector_filename (Join-Path $cache $modelSpec.projector_filename) $modelSpec.projector_sha256
+if (-not $PoolWorker) {
+    Get-VerifiedFile $modelSpec.model_filename (Join-Path $cache $modelSpec.model_filename) $modelSpec.model_sha256
+    if ($modelSpec.projector_filename) {
+        Get-VerifiedFile $modelSpec.projector_filename (Join-Path $cache $modelSpec.projector_filename) $modelSpec.projector_sha256
+    }
 }
 
 $runtimeDir = $runtimeDirs[$backend]
@@ -288,12 +306,16 @@ if (-not $server) { throw "The pinned $backend runtime is not available in $runt
 
 function Test-NativeServingPath {
     $routeArgs = @('--model', $modelSpec.model_alias, '--port', "$Port")
+    $routeEnvironment = @()
+    if ($PoolWorker) {
+        $routeEnvironment = @('-e', 'PI_LLAMA_API_KEY_FILE=/accelerator/pool-vulkan/llama-api-key')
+    }
     if (Get-Command Get-PrivateWindowsBridgeAddresses -ErrorAction SilentlyContinue) {
         $addresses = @(Get-PrivateWindowsBridgeAddresses)
         foreach ($address in $addresses) { $routeArgs += @('--host-ip', $address) }
     }
     $raw = Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml -f compose.windows-gpu.yaml `
-        run --rm --no-deps -T production inference native-route @routeArgs 2>$null
+        run --rm --no-deps -T @routeEnvironment production inference native-route @routeArgs 2>$null
     $routeExit = $LASTEXITCODE
     $result = $null
     try { $result = ($raw -join "`n") | ConvertFrom-Json } catch { }
@@ -346,12 +368,21 @@ Stop-OwnedNativeRuntime $cache
 $modelPath = Join-Path $cache $modelSpec.model_filename
 $projectorPath = Join-Path $cache $modelSpec.projector_filename
 $serverArgs = @()
-foreach ($arg in $plan.server_args) {
+for ($index=0; $index -lt $plan.server_args.Count; $index++) {
+    $arg = $plan.server_args[$index]
     $value = [string]$arg
-    if ($value -eq '/models/embeddinggemma-2-Q8_0.gguf') { $value = $modelPath }
+    if ($PoolWorker -and $value -eq '--mmproj') { $index++; continue }
+    if ($PoolWorker -and $value -eq '/models/embeddinggemma-2-Q8_0.gguf') {
+        $value = Join-Path (Join-Path $offlineRoot 'embedding') $modelSpec.model_filename
+    }
+    elseif ($value -eq '/models/embeddinggemma-2-Q8_0.gguf') { $value = $modelPath }
     elseif ($value -eq '/models/mmproj-embeddinggemma-2-Q8_0.gguf') { $value = $projectorPath }
     elseif ($value -eq '/models/llama-api-key') { $value = $keyPath }
     $serverArgs += $value
+}
+if ($PoolWorker) {
+    $threads = [string][Math]::Min(8, [Math]::Ceiling([Environment]::ProcessorCount / 4))
+    $serverArgs += @('--threads',$threads,'--threads-batch',$threads)
 }
 $arguments = @($serverArgs | ForEach-Object { ConvertTo-NativeArgument $_ })
 $previousNativePath = $env:PATH

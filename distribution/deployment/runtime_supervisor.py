@@ -183,6 +183,9 @@ def handler(controller, key):
 def main():
     if '--list-devices' in sys.argv[1:]:
         os.execv(BINARY, [BINARY, '--list-devices'])
+    if os.environ.get('PI_RUNTIME_FIXED_WORKER') == '1':
+        args = server_arguments(sys.argv[1:], os.environ['PI_RUNTIME_INITIAL_DEVICE'], 192)
+        os.execv(BINARY, [BINARY, *args])
     key=Path('/models/llama-api-key').read_text().strip()
     if not key:
         raise RuntimeError('Managed runtime API key is required')

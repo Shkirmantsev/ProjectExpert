@@ -615,6 +615,8 @@ def _viewer_index_status(status):
     }
     if execution := retrieval.get("execution", {}):
         public["execution"] = {"mode": execution.get("mode", "Unknown")}
+        if execution.get("devices"):
+            public["execution"]["devices"] = execution["devices"]
     return dataclasses.replace(status, hydration={"in_progress": status.hydration.get("in_progress", False)},
                                indexes={"retrieval": public})
 

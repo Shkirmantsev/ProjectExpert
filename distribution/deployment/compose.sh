@@ -60,14 +60,21 @@ is_down=0
 case " $* " in *" down "*) is_down=1 ;; esac
 
 files=(-f compose.yaml)
+pool_file=(-f compose.embedding-pool.yaml)
+pool_marker=accelerator/embedding-pool.active
+export PI_EMBED_POOL_PLAN= PI_EMBED_POOL_CPU= PI_EMBED_POOL_CUDA= PI_EMBED_POOL_VULKAN=
 if [ "$model" = gemma-torch ]; then
   # Native PyTorch binding: no llama.cpp sidecar, no runtime probing.
   export PI_EMBEDDING_DEVICE="${PI_EMBEDDING_DEVICE:-cpu}"
   if [ "$is_down" = 1 ]; then
     # Stopping must also reach the sidecars of an earlier sidecar deployment,
     # so the complete service topology is used for `down`.
-    workspace_compose --env-file deployment.env -f compose.yaml -f compose.accelerator.yaml "$@"
+    workspace_compose --env-file deployment.env -f compose.yaml -f compose.accelerator.yaml "${pool_file[@]}" --profile embedding-pool "$@"
     exit $?
+  fi
+  if [ "$is_up" = 1 ] && [ -f "$pool_marker" ]; then
+    workspace_compose --env-file deployment.env "${files[@]}" "${pool_file[@]}" --profile embedding-pool stop embedding-cpu embedding-cuda embedding-vulkan
+    rm -f -- "$pool_marker"
   fi
   workspace_compose --env-file deployment.env "${files[@]}" "$@"
   exit $?
@@ -200,6 +207,12 @@ if [ "$is_up" != 1 ]; then
     apply_decision cpu none "${PI_FIT_TARGET:-192}"
   else
     apply_decision "$backend" "${PI_GPU_DEVICE:-$( [ "$backend" = cuda ] && echo CUDA0 || echo Vulkan0 )}" "${PI_FIT_TARGET:-192}"
+  fi
+  if [ -f "$pool_marker" ] || [ "$is_down" = 1 ]; then
+    files+=("${pool_file[@]}")
+    case " $* " in
+      *" down "*|*" stop "*|*" logs "*|*" ps "*) files+=(--profile embedding-pool) ;;
+    esac
   fi
   workspace_compose --env-file deployment.env "${files[@]}" "$@"
   exit $?
@@ -390,5 +403,75 @@ apply_decision "$decision_backend" "${decision_device:-none}" "${decision_fit:-1
 files+=(-f "compose.$decision_backend.yaml")
 if [ "$decision_backend" = cpu ] && [ -d /dev/dri ]; then
   files+=(-f compose.ui-vulkan.yaml)
+fi
+
+# Independent CUDA and integrated Vulkan require positive identification.
+# Never interpret a NVIDIA Vulkan view as a second physical GPU.
+pool_workers=()
+if [ "$requested" = auto ] && [ "${PI_EMBED_MULTI_BACKEND:-$(read_env PI_EMBED_MULTI_BACKEND)}" != 0 ] &&
+   [ "${PI_SIDECAR_LLAMA_AUTH:-$(read_env PI_SIDECAR_LLAMA_AUTH)}" != none ] &&
+   [ "${PI_EMBED_BATCHING:-$(read_env PI_EMBED_BATCHING)}" != 0 ]; then
+  cuda_device=""
+  vulkan_device=""
+  if [ "$probed_cuda" = 1 ]; then
+    cuda_device=$(printf '%s\n' "$out_cuda" | sed -nE 's/^[[:space:]]*(CUDA[0-9]+):.*NVIDIA.*/\1/p' | head -1)
+  fi
+  if [ "$probed_vulkan" = 1 ]; then
+    vulkan_device=$(printf '%s\n' "$out_vulkan" | awk '
+      $1 ~ /^Vulkan[0-9]+:$/ && tolower($0) !~ /nvidia|lavapipe|llvmpipe|swiftshader|softpipe|software/ &&
+      tolower($0) ~ /intel|amd|radeon/ && tolower($0) ~ /integrated_gpu|integrated gpu/ {
+        sub(/:$/, "", $1); print $1; exit
+      }')
+  fi
+  case "$decision_backend" in
+    cpu) PI_EMBED_POOL_CPU=primary ;;
+    cuda) PI_EMBED_POOL_CUDA=primary; cuda_device="$decision_device" ;;
+    vulkan)
+      PI_EMBED_POOL_VULKAN=primary
+      # Only use CUDA beside a primary Vulkan device proven independent.
+      if [ "$decision_device" != "$vulkan_device" ]; then cuda_device=""; fi
+      vulkan_device="$decision_device"
+      ;;
+  esac
+  if [ "$decision_backend" != cpu ]; then
+    PI_EMBED_POOL_CPU="http://embedding-cpu:$PI_LLAMA_PORT"
+    pool_workers+=(embedding-cpu)
+  fi
+  if [ "$decision_backend" != cuda ] && [ -n "$cuda_device" ]; then
+    PI_EMBED_POOL_CUDA="http://embedding-cuda:$PI_LLAMA_PORT"
+    export PI_EMBED_POOL_CUDA_DEVICE="$cuda_device"
+    pool_workers+=(embedding-cuda)
+  fi
+  if [ "$decision_backend" != vulkan ] && [ -n "$vulkan_device" ]; then
+    PI_EMBED_POOL_VULKAN="http://embedding-vulkan:$PI_LLAMA_PORT"
+    export PI_EMBED_POOL_VULKAN_DEVICE="$vulkan_device"
+    pool_workers+=(embedding-vulkan)
+  fi
+  if [ "${#pool_workers[@]}" -gt 0 ]; then
+    PI_EMBED_POOL_PLAN="linux:$decision_backend:$cuda_device:$vulkan_device"
+  fi
+fi
+
+if [ -n "$PI_EMBED_POOL_PLAN" ] || [ -f "$pool_marker" ]; then
+  files+=("${pool_file[@]}")
+  for worker in embedding-cpu embedding-cuda embedding-vulkan; do
+    if [[ " ${pool_workers[*]} " != *" $worker "* ]] && [ -f "$pool_marker" ]; then
+      workspace_compose --env-file deployment.env "${files[@]}" stop "$worker" >/dev/null 2>&1 || true
+    fi
+  done
+  if [ -n "$PI_EMBED_POOL_PLAN" ]; then
+    processors=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+    if ! [[ "$processors" =~ ^[1-9][0-9]*$ ]]; then processors=4; fi
+    threads=$(( (processors + 3) / 4 ))
+    if [ "$threads" -gt 8 ]; then threads=8; fi
+    export PI_EMBED_POOL_THREADS="$threads"
+    mkdir -p accelerator
+    : > "$pool_marker"
+    if ! workspace_compose --env-file deployment.env "${files[@]}" up -d --pull never "${pool_workers[@]}" >/dev/null; then
+      echo 'Warning: an optional document worker did not start; the primary route remains available.' >&2
+    fi
+  else
+    rm -f -- "$pool_marker"
+  fi
 fi
 workspace_compose --env-file deployment.env "${files[@]}" "$@"

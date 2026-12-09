@@ -38,11 +38,15 @@ Explicit UI choices are saved under the target's ignored
 deployment defaults. Remove that one override file only if you deliberately want
 to return to deployment defaults; do not erase the cache. Application restart
 reapplies the choice. Managed UI Auto compares repeated CPU and GPU throughput
-on the fixed query corpus and checks probe-vector parity. Overlapping sample
+on the fixed query corpus and checks probe-vector parity when the launcher has
+not already selected a primary for managed document workers. Overlapping sample
 ranges are treated as inconclusive, with preference for the eligible GPU.
-**Hybrid** identifies one CUDA or Vulkan backend with the multimodal projector
-on CPU. It reports a deployment profile, with no measured GPU layer count or
-distribution of embedding batches across devices. The UI switches the active backend.
+**Auto** in Settings is the request. **Hybrid** identifies one CUDA or Vulkan
+primary backend with the multimodal projector on CPU. On a qualified managed
+deployment, **Multi-device (CPU + CUDA + Vulkan)**, or a subset of those
+devices, reports text workers that have completed independent document
+batches. Queries and media still use the primary route. A single text worker
+selected by the document comparison appears in the device details.
 
 `PI_UI_TOKEN` is an optional operator-chosen API bearer password. It is unset by
 default for loopback deployment; there is no generated credential to find. Leave

@@ -107,6 +107,107 @@ function Get-ExternalLlamaFiles($Plan) {
     }
 }
 
+function Use-DocumentPool($Pool) {
+    $env:PI_EMBED_POOL_PLAN = $Pool.identity
+    $env:PI_EMBED_POOL_CPU = $Pool.cpu
+    $env:PI_EMBED_POOL_CUDA = $Pool.cuda
+    $env:PI_EMBED_POOL_VULKAN = $Pool.vulkan
+    $env:PI_EMBED_POOL_VULKAN_MAIN_KEY = $(if ($Pool.nativeVulkanEndpoint) { '1' } else { '0' })
+    $env:PI_EMBED_POOL_CUDA_DEVICE = $Pool.cudaDevice
+    $env:PI_EMBED_POOL_THREADS = [string][Math]::Min(8, [Math]::Ceiling([Environment]::ProcessorCount / 4))
+    @('-f','compose.embedding-pool.yaml')
+    if ($Pool.native) { @('-f','compose.embedding-pool-native.yaml') }
+}
+
+function Remove-InactiveDocumentWorkers($Pool) {
+    if (-not $Pool -or -not $Pool.vulkan -or $Pool.vulkan -eq 'primary' -or $Pool.nativeVulkanEndpoint) {
+        Stop-OwnedNativeRuntime $poolCache
+    }
+    if (Test-Path -LiteralPath $poolMarker) {
+        $services = @('embedding-cpu','embedding-cuda')
+        $unneeded = @($services | Where-Object { -not $Pool -or $_ -notin $Pool.workers })
+        if ($unneeded.Count -gt 0) {
+            try {
+                $cleanup = @('-f','compose.yaml','-f','compose.embedding-pool.yaml')
+                Invoke-WorkspaceCompose --env-file deployment.env @cleanup stop @unneeded | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw 'Optional worker stop failed' }
+            } catch {
+                Write-Warning 'An inactive optional container could not be retired.'
+                return
+            }
+        }
+        if (-not $Pool) { Remove-Item -LiteralPath $poolMarker }
+    }
+}
+
+function New-DocumentPool($Plan, $GpuCandidate, [string]$Cache) {
+    $pool = @{
+        cpu=''; cuda=''; vulkan=''; cudaDevice=''; identity=''; native=$false
+        nativeCudaEndpoint=''; nativeVulkanEndpoint=''; vulkanDevice=''; workers=@()
+    }
+    if ($Plan.backend -eq 'cpu') {
+        $pool.cpu = 'primary'
+    } else {
+        $pool.cpu = "http://embedding-cpu:$($env:PI_LLAMA_PORT)"
+        $pool.workers += 'embedding-cpu'
+    }
+    if ($Plan.backend -eq 'cuda') {
+        $pool.cuda = 'primary'
+        $pool.cudaDevice = $Plan.device
+    } elseif ($GpuCandidate -and $GpuCandidate.backend -eq 'cuda') {
+        $pool.cudaDevice = $GpuCandidate.device
+        if ($GpuCandidate.transport -eq 'container') {
+            $pool.cuda = "http://embedding-cuda:$($env:PI_LLAMA_PORT)"
+            $pool.workers += 'embedding-cuda'
+        } elseif ($GpuCandidate.endpoint -and (Get-OwnedNativeRuntime $Cache)) {
+            $pool.cuda = $GpuCandidate.endpoint
+            $pool.nativeCudaEndpoint = $GpuCandidate.endpoint
+            $pool.native = $true
+        }
+    }
+    $vulkanDevice = ''
+    if ($Plan.backend -eq 'vulkan') {
+        $pool.vulkan = 'primary'
+        $vulkanDevice = $Plan.device
+    } elseif ($GpuCandidate -and $GpuCandidate.backend -eq 'vulkan' -and
+        $GpuCandidate.endpoint -and (Get-OwnedNativeRuntime $Cache)) {
+        $pool.vulkan = $GpuCandidate.endpoint
+        $pool.nativeVulkanEndpoint = $GpuCandidate.endpoint
+        $pool.native = $true
+        $vulkanDevice = $GpuCandidate.device
+    } elseif ($pool.cuda) {
+        $reservedPorts = @($env:PI_LLAMA_PORT, '8770', (Get-WorkspaceValue 'PI_CONTROL_PORT'),
+            (Get-WorkspaceValue 'PI_OPEN_WEBUI_PORT'))
+        $poolPort = Get-WorkspaceValue 'PI_EMBED_POOL_VULKAN_PORT'
+        if (-not $poolPort) {
+            $poolPort = @('8771','8772','8773','8774') |
+                Where-Object { $_ -notin $reservedPorts } | Select-Object -First 1
+        }
+        try {
+            if ($poolPort -notmatch '^[1-9][0-9]{0,4}$' -or [int]$poolPort -gt 65535 -or
+                $poolPort -in $reservedPorts) {
+                throw 'The worker port must differ from the other deployment ports.'
+            }
+            $workerPlan = Join-Path $Cache 'pool-vulkan/plan.json'
+            $workerArgs = @{Backend='vulkan'; PoolWorker=$true; Port=[int]$poolPort; PlanPath=$workerPlan}
+            & (Join-Path $PSScriptRoot 'setup-windows-accelerator.ps1') @workerArgs | Out-Host
+            $worker = Get-Content -LiteralPath $workerPlan -Raw | ConvertFrom-Json
+            if ($worker.backend -eq 'vulkan' -and $worker.embeddingSmoke.ok) {
+                $pool.vulkan = $worker.endpoint
+                $vulkanDevice = $worker.device
+                $pool.native = $true
+            }
+        } catch {
+            Write-Warning 'The independent Vulkan document worker is unavailable. The primary runtime remains usable.'
+        }
+    }
+    $routes = @($pool.cpu,$pool.cuda,$pool.vulkan)
+    if (@($routes | Where-Object { $_ }).Count -lt 2) { return $null }
+    $pool.vulkanDevice = $vulkanDevice
+    $pool.identity = "windows:$($Plan.backend):$($pool.cudaDevice):$($vulkanDevice):$($pool.vulkan)"
+    return [pscustomobject]$pool
+}
+
 function Test-ExternalLlamaRoute {
     $port = [int]$env:PI_LLAMA_PORT
     $auth = $env:PI_NATIVE_LLAMA_AUTH
@@ -182,8 +283,15 @@ function Test-ExternalLlamaRoute {
 $candidatePath = $null
 $activated = $false
 $previousNative = $null
+$previousPlan = $null
+$poolCache = Join-Path $PSScriptRoot 'accelerator/pool-vulkan'
+$poolMarker = Join-Path $PSScriptRoot 'accelerator/embedding-pool.active'
+$newPool = $null
 Push-Location $PSScriptRoot
 try {
+    foreach ($name in @('PLAN','CPU','CUDA','VULKAN','VULKAN_MAIN_KEY')) {
+        [Environment]::SetEnvironmentVariable("PI_EMBED_POOL_$name", $null, 'Process')
+    }
     $env:PI_LLAMA_PORT = Get-WorkspaceValue 'PI_LLAMA_PORT'
     if (-not $env:PI_LLAMA_PORT) { $env:PI_LLAMA_PORT = '8769' }
     if ($env:PI_LLAMA_PORT -notmatch '^[1-9][0-9]{0,4}$' -or
@@ -234,6 +342,7 @@ try {
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed to start with the existing llama-server.' }
         Write-NativeRuntimeJson $planPath $external
+        Remove-InactiveDocumentWorkers $null
         Write-Output 'Connected to the existing llama-server. Its lifecycle is owned by its operator.'
         exit 0
     }
@@ -243,6 +352,7 @@ try {
         $env:PI_EMBEDDING_DEVICE = 'cpu'
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed' }
+        if ($composeArgs -contains 'up') { Remove-InactiveDocumentWorkers $null }
         exit 0
     }
     $env:PI_EMBEDDING_MODEL = 'gemma'
@@ -266,6 +376,10 @@ try {
             $env:PI_GPU_DEVICE = $savedPlan.device
             $env:PI_NATIVE_LLAMA_ENDPOINT = $savedPlan.endpoint
         }
+        if ($savedPlan -and $savedPlan.PSObject.Properties['documentPool'] -and $savedPlan.documentPool) {
+            $files += @(Use-DocumentPool $savedPlan.documentPool)
+            if ($composeArgs[0] -in @('stop','logs','ps')) { $files += @('--profile','embedding-pool') }
+        }
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed' }
         exit 0
@@ -274,7 +388,6 @@ try {
     $previousNative = Get-OwnedNativeRuntime $cache
     $running = Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml ps --status running -q production 2>$null
     $canCalibrate = $LASTEXITCODE -eq 0 -and -not $running
-    $previousPlan = $null
     if ($running -and (Test-Path -LiteralPath $planPath)) {
         $previousPlan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
     }
@@ -318,6 +431,18 @@ try {
     if ($strictAccelerator -and $requestedBackend -in @('cuda','vulkan') -and (-not $plan -or $plan.backend -ne $requestedBackend)) {
         throw "accelerator_strict_unavailable: requested $requestedBackend unavailable; production/indexing was not started; inspect accelerator/probes.json and container-probe.json"
     }
+    $gpuCandidate = $null
+    if ($plan.backend -in @('cuda','vulkan')) { $gpuCandidate = $plan }
+    if ($reusePrevious -and $previousPlan.PSObject.Properties['documentPool'] -and $previousPlan.documentPool) {
+        $oldPool = $previousPlan.documentPool
+        if ($oldPool.nativeCudaEndpoint) {
+            $gpuCandidate = [pscustomobject]@{ backend='cuda'; transport='native-windows'; endpoint=$oldPool.nativeCudaEndpoint; device=$oldPool.cudaDevice }
+        } elseif ($oldPool.cuda -and $oldPool.cuda -ne 'primary') {
+            $gpuCandidate = [pscustomobject]@{ backend='cuda'; transport='container'; device=$oldPool.cudaDevice }
+        } elseif ($oldPool.nativeVulkanEndpoint) {
+            $gpuCandidate = [pscustomobject]@{ backend='vulkan'; transport='native-windows'; endpoint=$oldPool.nativeVulkanEndpoint; device=$oldPool.vulkanDevice }
+        }
+    }
     if ($backend -eq 'auto' -and $plan.backend -ne 'cpu' -and $canCalibrate) {
         # The GPU works. Measure it against the CPU baseline: a GPU that is
         # not measurably faster is not worth its complexity.
@@ -360,6 +485,24 @@ try {
         }
     }
     $files += @(Use-AcceleratorPlan $plan)
+    if ($requestedBackend -eq 'auto' -and (-not $strictAccelerator) -and $sidecarAuth -ne 'none' -and
+        (Get-WorkspaceValue 'PI_EMBED_MULTI_BACKEND') -ne '0' -and
+        (Get-WorkspaceValue 'PI_EMBED_BATCHING') -ne '0') {
+        $newPool = New-DocumentPool $plan $gpuCandidate $cache
+        if ($newPool) {
+            $files += @(Use-DocumentPool $newPool)
+            [IO.File]::WriteAllText($poolMarker, '')
+            if ($newPool.workers.Count -gt 0) {
+                try {
+                    $workers = @($newPool.workers)
+                    Invoke-WorkspaceCompose --env-file deployment.env @files up -d --pull never @workers | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw 'Optional worker startup failed' }
+                } catch {
+                    Write-Warning 'At least one optional document worker did not start. Continuing with the primary.'
+                }
+            }
+        }
+    }
     $startupFailed = $false
     try {
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
@@ -370,6 +513,9 @@ try {
     if ($startupFailed -and $previousPlan) {
         Write-Warning 'Replacement startup failed. Reapplying the last active embedding plan.'
         $restoreFiles = @('-f', 'compose.yaml') + @(Use-AcceleratorPlan $previousPlan)
+        if ($previousPlan.PSObject.Properties['documentPool'] -and $previousPlan.documentPool) {
+            $restoreFiles += @(Use-DocumentPool $previousPlan.documentPool)
+        }
         Invoke-WorkspaceCompose --env-file deployment.env @restoreFiles @composeArgs
         if ($LASTEXITCODE -ne 0) { throw 'Replacement failed and the previous embedding plan could not be reapplied' }
         throw 'Replacement startup failed. The previous embedding plan was reapplied.'
@@ -385,14 +531,24 @@ try {
             schemaVersion=2;requestedBackend=$requestedBackend;selectedBackend='cpu';
             rejections=@(@{backend='cuda';reason_code='container_start_failed'})}
         $files = @('-f','compose.yaml','-f','compose.accelerator.yaml','-f','compose.cpu.yaml')
+        $newPool = $null
         Invoke-WorkspaceCompose --env-file deployment.env @files @composeArgs
         $startupFailed = ($LASTEXITCODE -ne 0)
     }
     if ($startupFailed) { throw 'Docker Compose failed' }
+    $plan | Add-Member -NotePropertyName documentPool -NotePropertyValue $newPool -Force
     Write-NativeRuntimeJson $planPath $plan
     $activated = $true
-    if ($plan.transport -eq 'container') { Stop-OwnedNativeRuntime $cache }
+    if ($plan.transport -eq 'container' -and
+        (-not $newPool -or (-not $newPool.nativeCudaEndpoint -and -not $newPool.nativeVulkanEndpoint))) {
+        Stop-OwnedNativeRuntime $cache
+    }
+    Remove-InactiveDocumentWorkers $newPool
 } finally {
+    if (-not $activated -and $newPool -and -not $previousPlan) {
+        try { Remove-InactiveDocumentWorkers $null }
+        catch { Write-Warning 'Candidate document workers could not be retired. Inspect their ownership before retrying.' }
+    }
     if ($candidatePath) {
         if (Test-Path -LiteralPath $candidatePath) { Remove-Item -LiteralPath $candidatePath -Force }
         if (-not $activated -and -not $previousNative) {

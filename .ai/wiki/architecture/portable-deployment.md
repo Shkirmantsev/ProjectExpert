@@ -38,11 +38,12 @@ the actual production network before selecting the host endpoint. Explicit GPU s
 but does not require outperforming CPU. CPU threads and GPU free-memory fit margins
 come from the inference plan; PDF/OCR processing remains on CPU.
 
-The kit wires one embedding backend into production retrieval and indexing.
-Managed **Hybrid** uses the selected GPU with its multimodal projector on CPU.
-The explicit multi-endpoint document adapter is available in code. Standard
-deployment does not construct its endpoint pool, so CPU, discrete GPU and iGPU
-do not receive independent embedding batches in the same indexing run.
+The kit wires the primary backend into production retrieval and media.
+Managed **Hybrid** uses that GPU with its multimodal projector on CPU. With
+Auto, the kit can provision distinct CPU, CUDA and integrated Vulkan endpoints.
+The indexer compares document throughput and compatibility before it distributes
+text cache misses. **Multi-device** identifies workers that completed batches.
+The profile identity and index publication path remain shared across backends.
 
 Model and projector downloads are hash-checked and cached separately from target
 repository indexes. PDF assets are prepared only when needed. The target owns

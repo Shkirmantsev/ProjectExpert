@@ -119,10 +119,14 @@ does not change firewall rules. DLL resolution uses the isolated verified runtim
 directory and Windows system directories, without relying on a host CUDA toolkit.
 
 The Q8 projector stays on CPU; the shared policy retains GPU fit/memory limits.
-Windows selects one production embedding route. For example, an NVIDIA MX550
-uses the CUDA route and an Intel Iris Xe uses the Vulkan route as alternatives.
-The kit cannot distribute document embedding batches across both GPUs and a
-CPU worker in the same indexing run.
+In Auto, an NVIDIA MX550 can provide CUDA while Intel Iris Xe provides a
+separate native Vulkan text worker. The CPU route can also process text batches
+when the measured combination wins. The additional Vulkan worker uses its own
+kit-owned process, key and diagnostics under `accelerator/pool-vulkan`.
+It prefers port 8771 and skips ports assigned to other kit services.
+`PI_EMBED_POOL_VULKAN_PORT` can select an unused private host port.
+Allow the Docker/WSL network to reach that port when using the worker. The kit
+verifies inference from the application container before including it.
 Explicit CUDA/Vulkan is not rejected just because CPU benchmarks faster. `auto`
 retains the existing same-corpus speed comparison and may legitimately choose
 CPU. Select an explicit backend to distinguish availability from that optimization.

@@ -63,6 +63,12 @@ Explicit UI GPU unavailability fails actionably; startup retains CPU downgrade.
 The UI's model binding selection is persisted in ignored target cache state and
 passed through the existing embedding factory before index publication.
 
+Managed Auto can separately qualify CPU, CUDA and integrated Vulkan document
+workers using repeated timed samples and vector and ranking parity. A faster
+subset can win. The primary serves queries and media. The document adapter
+does its first comparison only on substantial text cache misses, with no
+new vector namespace or change to strict Git restore.
+
 `python -m pi_platform.cli inference` (`pi_platform/cli/inference.py`)
 exposes three subcommands:
 

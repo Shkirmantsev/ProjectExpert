@@ -72,8 +72,9 @@ platform-open: ## Open the running ProjectExpert UI
 platform-embedding-status: ## Inspect the configured GGUF embedding endpoint
 	$(CLI) inference status
 
-platform-embedding-benchmark: ## Measure synthetic document throughput using the configured GGUF endpoint
-	$(CLI) inference benchmark --workload document --target /repo
+EMBED_BENCHMARK_WORKLOAD ?= document
+platform-embedding-benchmark: ## Measure document throughput (EMBED_BENCHMARK_WORKLOAD=document-pool for all managed routes)
+	$(CLI) inference benchmark --workload $(EMBED_BENCHMARK_WORKLOAD) --target /repo
 
 platform-llama-start: export PI_LLAMA_PORT = $(LLAMA_PORT)
 platform-llama-start: export PI_SIDECAR_LLAMA_AUTH = $(LLAMA_AUTH)
