@@ -176,8 +176,11 @@ pre-authorized endpoints, exact live identities and distinct physical devices.
 Their document-workload benchmark requires numerical, individual and combined
 top-k parity plus repeated combined throughput above all standalone samples.
 Dispatch bounds in-flight work, preserves order and retries only missing work.
-`PI_EMBED_MULTI_BACKEND` defaults to `0`; there is no automatic endpoint discovery
-or hardware certification. Query requests remain on the validated baseline.
+`PI_EMBED_MULTI_BACKEND` defaults to `0` and gates explicit construction of
+this adapter. Setting it alone does not provision endpoints or change production
+wiring. The standard Linux and Windows paths build one embedding model using
+the selected endpoint. In explicit multi-endpoint integrations, queries and
+media remain on the primary endpoint.
 
 Release remains blocked on actual packaged SQLite safety verification, real
 pinned llama batching/tokenizer and Docling offline smoke, complete licensed OCI

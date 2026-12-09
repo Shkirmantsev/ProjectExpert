@@ -86,7 +86,7 @@ whether a chat model is local/remote and not a guess based on GPU presence:
 - **CPU**: loaded native model uses CPU, or the selected managed runtime is the
   CPU-only deployment profile.
 - **GPU**: the loaded native embedding model uses CUDA/MPS.
-- **Hybrid**: the selected managed CUDA/Vulkan embedding profile uses a GPU
+- **Hybrid**: the selected managed embedding profile uses one CUDA or Vulkan
   backend with the multimodal projector forced onto CPU. Its fit policy can
   also place model work on CPU. This describes the selected deployment profile;
   it does not claim a measured number of GPU-offloaded layers.

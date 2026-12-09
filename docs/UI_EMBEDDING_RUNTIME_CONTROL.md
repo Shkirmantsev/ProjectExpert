@@ -37,9 +37,12 @@ Explicit UI choices are saved under the target's ignored
 `.project-intelligence-cache/runtime-selection.json` and take precedence over
 deployment defaults. Remove that one override file only if you deliberately want
 to return to deployment defaults; do not erase the cache. Application restart
-reapplies the choice. Auto compares CPU and exposed GPU latency with the existing
-fixed corpus and 1.10x speedup threshold. A GPU backend with CPU projector is shown
-as **Hybrid**; this does not assert a measured GPU layer count.
+reapplies the choice. Managed UI Auto compares repeated CPU and GPU throughput
+on the fixed query corpus and checks probe-vector parity. Overlapping sample
+ranges are treated as inconclusive, with preference for the eligible GPU.
+**Hybrid** identifies one CUDA or Vulkan backend with the multimodal projector
+on CPU. It reports a deployment profile, with no measured GPU layer count or
+distribution of embedding batches across devices. The UI switches the active backend.
 
 `PI_UI_TOKEN` is an optional operator-chosen API bearer password. It is unset by
 default for loopback deployment; there is no generated credential to find. Leave

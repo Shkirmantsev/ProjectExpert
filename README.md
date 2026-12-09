@@ -263,7 +263,7 @@ same name in your shell for a single run:
 | `PI_CONTROL_PORT` | `8765` | The port you open in the browser. |
 | `PI_BIND_HOST` | `127.0.0.1` | The interface the service listens on. Keep it on loopback unless you really mean to expose it. |
 | `PI_EMBEDDING_MODEL` | `gemma` | `gemma` uses the packaged EmbeddingGemma 2 runtime. `gemma-torch` selects the native PyTorch binding. |
-| `PI_ACCELERATOR` | `auto` | `auto`, `cpu`, `vulkan` or `cuda`. `auto` picks the fastest backend it can prove works, and falls back to CPU when the GPU is missing, unusable or slower. |
+| `PI_ACCELERATOR` | `auto` | Selects one embedding backend. `auto` validates GPU candidates against CPU and falls back to CPU when no GPU candidate passes. Explicit choices are `cpu`, `vulkan` and `cuda`. |
 | `PI_GPU_DEVICE` | auto-detected | Pins one device, for example `Vulkan1`. It is honoured only when the runtime actually reports that device. |
 | `PI_DOCLING_ENABLED` | `1` | PDF, table and OCR parsing. Set it to `0` to skip that work. |
 | `PI_INDEX_REQUIRE_COMPLETE` | `1` for direct launches | Direct scripts and Compose use this setting. Make uses `ALLOW_SKIPPED_SOURCES`, which defaults to `1`. |
@@ -272,6 +272,10 @@ same name in your shell for a single run:
 | `PI_IMAGE` | published production image | Pins the application image. Change it only when you upgrade deliberately. |
 
 Stop and start the service after changing the port or the model.
+
+In the managed kit, **Hybrid** means one GPU backend with the multimodal
+projector on CPU. Parallel embedding across CPU, discrete GPU and iGPU is
+unavailable through standard deployment settings.
 
 Keep workspace tokens and provider keys out of Git. An operator can supply
 `PI_UI_TOKEN` through a private environment. Optional chat credentials are

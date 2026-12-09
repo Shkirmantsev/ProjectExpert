@@ -119,6 +119,10 @@ does not change firewall rules. DLL resolution uses the isolated verified runtim
 directory and Windows system directories, without relying on a host CUDA toolkit.
 
 The Q8 projector stays on CPU; the shared policy retains GPU fit/memory limits.
+Windows selects one production embedding route. For example, an NVIDIA MX550
+uses the CUDA route and an Intel Iris Xe uses the Vulkan route as alternatives.
+The kit cannot distribute document embedding batches across both GPUs and a
+CPU worker in the same indexing run.
 Explicit CUDA/Vulkan is not rejected just because CPU benchmarks faster. `auto`
 retains the existing same-corpus speed comparison and may legitimately choose
 CPU. Select an explicit backend to distinguish availability from that optimization.

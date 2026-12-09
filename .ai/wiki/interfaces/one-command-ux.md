@@ -168,8 +168,8 @@ projector and a managed inference service. Startup waits for container health.
 Index readiness is tracked separately in the UI and through `/health/ready`.
 On Windows all kit Make targets use PowerShell 7 when available, with 5.1 as
 fallback, regardless of the parent shell. Auto selection measures usable GPU inference against CPU;
-failed candidates fall back to CPU. Linux uses sidecars; Windows GPU inference
-uses a native service with compatible drivers. CPU operation requires no GPU.
+the default fallback is CPU. Linux uses sidecars. Windows GPU inference uses
+container CUDA or a native CUDA or Vulkan service with compatible drivers.
 Standalone application/container Make targets default to `gemma-torch`.
 See [installation](../../../docs/PRODUCTION_INSTALL.md).
 
@@ -182,14 +182,13 @@ a prior CPU model must not remain displayed after a GGUF/GPU switch.
 
 ## Automatic backend selection
 
-The deployment no longer asks the operator to pick the runtime
-backend by hand. `python -m pi_platform.cli inference plan`
+The launcher can pick one runtime backend automatically.
+`python -m pi_platform.cli inference plan`
 (`pi_platform/core/inference/`) reads probe evidence and selects
 the backend automatically in `cuda -> vulkan -> cpu` order: a
 candidate wins only when the runtime's own `--list-devices`
-reports a usable, non-software device of that backend. An
-unavailable or unusable GPU is a downgrade to the validated CPU
-profile — startup continues on CPU instead of failing. The
-launchers parse the printed decision JSON and apply it; on any
-plan error they fall back to the validated CPU profile. See
+reports a usable, non-software device of that backend. The launchers
+parse and apply the decision. Unavailable GPU acceleration falls
+back to CPU by default. Windows strict accelerator startup reports
+failure if the explicitly requested backend is unavailable. See
 [`modules/inference-runtime`](../modules/inference-runtime.md).

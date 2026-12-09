@@ -28,14 +28,21 @@ The diagnostic core image uses hashing rather than semantic inference.
 
 ## Runtime selection and ownership
 
-Linux runs CPU, Vulkan or CUDA inference in a sidecar. Windows GPU inference uses
-a native service reachable from Docker; CPU inference stays in the container.
+Linux runs CPU, Vulkan or CUDA inference in a sidecar. Windows can use container
+CUDA or a native CUDA or Vulkan service reachable from Docker. Its CPU inference
+stays in the container.
 Auto selection probes actual runtime devices and compares successful embeddings
 against CPU. Software rasterizers and failed candidates are rejected. Missing
 measurements select CPU. Native Windows startup preserves engine DNS and probes
 the actual production network before selecting the host endpoint. Explicit GPU selection still requires usable inference,
 but does not require outperforming CPU. CPU threads and GPU free-memory fit margins
 come from the inference plan; PDF/OCR processing remains on CPU.
+
+The kit wires one embedding backend into production retrieval and indexing.
+Managed **Hybrid** uses the selected GPU with its multimodal projector on CPU.
+The explicit multi-endpoint document adapter is available in code. Standard
+deployment does not construct its endpoint pool, so CPU, discrete GPU and iGPU
+do not receive independent embedding batches in the same indexing run.
 
 Model and projector downloads are hash-checked and cached separately from target
 repository indexes. PDF assets are prepared only when needed. The target owns
@@ -45,8 +52,9 @@ audio/video repository ingestion is not exposed.
 
 ## Startup and security
 
-Launchers report the service URL and provide a separate full index readiness check. GPU setup failures
-fall back to CPU. The version monitor accepts the identity published by bootstrap
+Launchers report the service URL and provide a separate full index readiness check.
+GPU setup failures fall back to CPU under the default policy. Windows strict
+accelerator startup requires the requested GPU. The version monitor accepts the identity published by bootstrap
 so startup-generated configuration does not immediately invalidate readiness;
 subsequent user edits still trigger refresh.
 

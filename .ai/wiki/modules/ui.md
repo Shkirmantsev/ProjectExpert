@@ -109,8 +109,9 @@ noncanonical repository path on every OS without requiring symlink privileges.
 
 `execution_status.py` reports the native model's loaded device or the managed
 backend chosen by the deployment overlay. Auto is kept distinct from active
-CPU/GPU/Hybrid. Managed GPU + CPU projector is labelled Hybrid as a deployment
-profile (not a measured layer count); unknown remote hardware stays Unknown.
+CPU/GPU/Hybrid. Hybrid reports one managed CUDA or Vulkan backend with the
+projector on CPU. The status reports the profile, with no measured GPU layer
+count. Remote hardware without device evidence stays Unknown.
 See [optional chat and active mode](../../../docs/OPTIONAL_CHAT_AND_EXECUTION_MODE.md).
 
 

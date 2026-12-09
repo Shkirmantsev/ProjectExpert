@@ -68,45 +68,49 @@ not part of any deployment profile.
 
 ### Automatic backend selection
 
-`PI_ACCELERATOR=auto` (the default) detects the backend on the machine and
-starts the deployment with the best **validated** profile:
+`PI_ACCELERATOR=auto` (the default) detects available backends and selects
+one **validated** profile in this preference order:
 
 ```
 CUDA  ->  Vulkan  ->  CPU
 ```
 
+The standard Linux and Windows kits use **one embedding backend at a time**.
+CUDA can use a supported NVIDIA GPU. Vulkan can use a supported discrete GPU
+or iGPU. `PI_GPU_DEVICE` selects one device within the selected GPU backend.
+The kit has no setting that schedules embedding batches concurrently across
+CPU, a discrete GPU and an iGPU.
+
 The order is a preference, not a requirement. A candidate is only selected
 when the runtime itself proves it can use a device: the launcher asks the
 runtime for its device list and the device must be reported. A software
 rasteriser (lavapipe, SwiftShader) is never selected, and the multimodal
-projector always stays on the CPU because its ~555 MB of Q8 weights plus
-runtime buffers do not fit a small integrated-GPU allocation safely.
+projector stays on the CPU in the shipped GGUF profiles to leave GPU memory
+for the model and runtime buffers.
 
-**A GPU that is not measurably faster is also not selected.** The GPU is an
-optimisation, so the launcher measures it: the CPU baseline and every
-validated GPU candidate are started, measured with the same fixed corpus and
-stopped again before the winner is started for real. A GPU candidate is only
-selected when it is at least **as fast** than the CPU baseline. A GPU
-that works but is slower is rejected with that reason and the CPU profile is
-used.
+Auto compares fixed-corpus latency with a CPU baseline and requires a GPU
+candidate to be at least as fast as CPU. Linux measures validated CUDA and Vulkan
+candidates. Windows tries container CUDA, native CUDA and native Vulkan in order
+and compares the selected GPU route against the CPU baseline. The calibration
+measures individual backends and does not measure document indexing throughput.
 
-**An unavailable or unusable GPU is a downgrade, not a failure.** The
-deployment falls back to the validated CPU profile, reports which candidates
-were rejected and why, and keeps serving. The same is true for an explicitly
-selected backend that does not validate. An explicitly selected backend is the
-operator's decision and is not second-guessed by the benchmark.
+By default, the launcher falls back to CPU if no requested GPU route validates.
+An explicit GPU selection still requires successful inference and skips the CPU
+speed comparison. Windows also supports [strict accelerator startup](WINDOWS_NATIVE_GPU_RECOVERY.md),
+which fails if the requested GPU backend is unavailable.
 
-| Host | Selected |
+| Host capability | Eligible GPU route |
 |---|---|
-| NVIDIA GPU with a working driver / container toolkit | CUDA |
-| NVIDIA GPU without the container toolkit, or an AMD/Intel GPU with a Vulkan driver | Vulkan |
-| Integrated / office graphics driver, or no GPU | CPU |
+| NVIDIA GPU exposed to the CUDA container | Container CUDA |
+| Windows NVIDIA GPU with a compatible driver and verified native CUDA pack | Native CUDA |
+| Supported discrete GPU or iGPU exposed to a compatible Vulkan runtime | Vulkan |
+| Basic display driver, software Vulkan or no usable GPU | CPU fallback |
 
 The CPU profile is the reference mode and never requires a GPU driver, the
 CUDA toolkit or a Vulkan SDK. The launcher never installs or upgrades drivers.
 
-`PI_ACCELERATOR` may still be set to `cpu`, `vulkan` or `cuda` to skip the
-detection; an explicit choice that does not validate still degrades to CPU.
+`PI_ACCELERATOR` may also be set to `cpu`, `vulkan` or `cuda` to request
+that backend directly.
 `PI_GPU_DEVICE` pins a specific device (for example `Vulkan1` or `CUDA1`); it
 is honoured only when the runtime actually reported that device.
 
@@ -511,11 +515,14 @@ startup (`PI_ACCELERATOR=cuda`); UI cannot add hardware or replace container ima
 GPU failure at launch retains the existing CPU fallback policy; an unavailable
 explicit UI GPU selection reports a failure instead of claiming success.
 
-Auto compares CPU/GPU median latency using the launcher's fixed query corpus,
-keeping GPU only at >=1.0x measured speedup. A later refresh reuses this result while the
-controller generation is unchanged. **Embedding device** reports the observed runtime:
-CPU, or Hybrid for a GPU backend with CPU projector. It does not promise a measured
-GPU layer count. Legacy remote endpoints and native Windows GPU services have no
+Managed UI Auto compares repeated CPU and GPU query throughput on a fixed
+corpus and validates that their probe vectors agree. If the throughput sample
+ranges overlap, the eligible GPU can win the tie. A later refresh reuses this
+result while the controller generation is unchanged. **Hybrid** means one CUDA or Vulkan
+embedding backend with the multimodal projector on CPU. CPU parsing and OCR can
+also run while the selected GPU embeds documents. Independent embedding batches
+on several devices require a separate deployment capability. Legacy remote
+endpoints and native Windows GPU services have no
 live child controller; the page explains that their hardware must be configured
 on their host. Native in-process bindings apply supported device choices directly.
 
