@@ -4,7 +4,7 @@
     "steps_used": 0
   },
   "context": [
-    "MULTI_DEVICE_EMBEDDING_REVIEW.md"
+    "distribution/deployment/README.md"
   ],
   "decisions": [
     "Retain the previous plan workers during rollback and validate optional route model aliases live",
@@ -35,7 +35,7 @@
     "created_at": "2026-12-09T23:27:41+00:00",
     "id": "harden-multi-device-embedding",
     "project": "ProjectExpert",
-    "updated_at": "2026-12-09T23:40:59+00:00"
+    "updated_at": "2026-12-10T20:36:54+00:00"
   },
   "task": {
     "acceptance": [

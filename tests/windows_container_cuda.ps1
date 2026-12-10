@@ -2,13 +2,15 @@
 $ErrorActionPreference = 'Stop'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('pi-container-cuda-' + [Guid]::NewGuid())
 $saved = @{}
-foreach ($name in @('PI_ACCELERATOR','PI_EMBEDDING_MODEL','PI_WORKSPACE_MODE','PI_HOST_CA_MODE','PI_GPU_DEVICE','PI_ACCELERATOR_STRICT')) {
+foreach ($name in @('PI_ACCELERATOR','PI_EMBEDDING_MODEL','PI_WORKSPACE_MODE','PI_HOST_CA_MODE','PI_GPU_DEVICE','PI_ACCELERATOR_STRICT',
+    'PI_EMBED_MULTI_BACKEND','PI_EMBED_BATCHING','PI_SIDECAR_LLAMA_AUTH','PI_EMBED_POOL_VULKAN_PORT')) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $global:cudaCalls = New-Object System.Collections.Generic.List[string]
 $global:probeFails = $false
 $global:gpuSlower = $false
 $global:nativeCalls = 0
+$global:vulkanWorkerCalls = 0
 $global:cudaStartFails = $false
 $global:runningProduction = $false
 function global:nvidia-smi { }
@@ -40,10 +42,16 @@ try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Copy-Item -Path (Join-Path $PSScriptRoot '../distribution/deployment/*') -Destination $temp -Recurse
     @'
-param($Backend,$Model,$Port,$PlanPath)
+param($Backend,$Model,$Port,$PlanPath,[switch]$PoolWorker)
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-Null
+if ($PoolWorker) {
+    if ($Backend -ne 'vulkan' -or $Port -ne 8771) { throw 'Unexpected optional Vulkan worker arguments' }
+    $global:vulkanWorkerCalls++
+    @{ok=$true;backend='vulkan';device='Vulkan1';endpoint="http://172.30.0.1:$Port";embeddingSmoke=@{ok=$true}} |
+        ConvertTo-Json | Set-Content -LiteralPath $PlanPath
+    return
+}
 $global:nativeCalls++
-$cache = Join-Path $PSScriptRoot 'accelerator'
-New-Item -ItemType Directory -Force -Path $cache | Out-Null
 @{ok=$true;backend='cpu';device='none';fit_target_mib=192} | ConvertTo-Json | Set-Content -LiteralPath $PlanPath
 '@ | Set-Content (Join-Path $temp 'setup-windows-accelerator.ps1')
     $env:PI_ACCELERATOR = 'cuda'
@@ -51,6 +59,10 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     $env:PI_WORKSPACE_MODE = 'bind'
     $env:PI_HOST_CA_MODE = 'off'
     $env:PI_GPU_DEVICE = 'CUDA1'
+    $env:PI_EMBED_MULTI_BACKEND = '1'
+    $env:PI_EMBED_BATCHING = '1'
+    $env:PI_SIDECAR_LLAMA_AUTH = 'managed-token'
+    $env:PI_EMBED_POOL_VULKAN_PORT = '8771'
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.transport -ne 'container' -or $global:nativeCalls -ne 0) { throw 'Managed CUDA unnecessarily entered native host setup' }
@@ -62,7 +74,13 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     $env:PI_ACCELERATOR = 'auto'
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
-    if ($plan.transport -ne 'container' -or $global:nativeCalls -ne 0) { throw 'Auto failed to retain the faster container GPU' }
+    if ($plan.backend -ne 'cuda' -or $plan.transport -ne 'container' -or $global:nativeCalls -ne 0) {
+        throw 'Auto failed to retain the faster container GPU as the primary runtime'
+    }
+    if ($global:vulkanWorkerCalls -ne 1 -or $plan.documentPool.cuda -ne 'primary' -or
+        $plan.documentPool.vulkan -ne 'http://172.30.0.1:8771') {
+        throw 'Auto did not provision the independent Vulkan document worker alongside container CUDA'
+    }
     $global:gpuSlower = $true
     $global:cudaCalls.Clear()
     & (Join-Path $temp 'compose.ps1') up -d
@@ -110,6 +128,6 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     Remove-Item Function:docker,Function:nvidia-smi -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,childDevice,cudaStartFails,runningProduction -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,vulkanWorkerCalls,childDevice,cudaStartFails,runningProduction -Scope Global -ErrorAction SilentlyContinue
 }
 $global:LASTEXITCODE = 0

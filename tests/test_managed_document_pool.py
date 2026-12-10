@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from pi_platform.adapters.retrieval.llama_cpp_embedding_model import LlamaCppEmbeddingModel
+from pi_platform.adapters.runtime.flat_dense_index import FlatDenseIndex
 from pi_platform.core.orchestration.retrieval_composition import build_production_retrieval_runtime
 from pi_platform.adapters.ui.execution_status import document_execution_status
 
@@ -21,10 +22,18 @@ class ManagedDocumentPoolTests(unittest.TestCase):
             'PI_EMBED_POOL_PLAN': 'test-topology',
             'PI_INFERENCE_BACKEND': 'cuda',
         }
-        with patch.dict(os.environ, env, clear=True):
-            runtime = build_production_retrieval_runtime(device='cuda')
-        self.assertIsInstance(runtime.embedding_model, LlamaCppEmbeddingModel)
-        self.assertEqual(runtime.semantic_index_service.document_work_window, 192)
+        with TemporaryDirectory() as root, patch.dict(os.environ, env, clear=True):
+            primary = LlamaCppEmbeddingModel(device='cuda')
+            profile = primary.profile()
+            dense_index = FlatDenseIndex(
+                embedding_profile_hash=profile.identity(),
+                output_dimension=profile.output_dimension,
+            )
+            runtime = build_production_retrieval_runtime(
+                cache_root=root, device='cuda', embedding_model=primary, dense_index=dense_index,
+            )
+            self.assertIs(runtime.embedding_model, primary)
+            self.assertEqual(runtime.semantic_index_service.document_work_window, 192)
 
     def test_effective_mode_names_independent_document_workers(self):
         primary = {'mode': 'Hybrid', 'backend': 'cuda', 'requested_device': 'auto',
