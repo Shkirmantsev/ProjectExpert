@@ -250,7 +250,7 @@ def _index_dense_generation(runtime, active, *, restore_only=False):
 
 
 def index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
-                     restore_only=False, restore_partial=False, previous_sparse=None):
+                     restore_only=False, restore_partial=False, previous_sparse=None, managed_execution=None):
     """Return an unpublished candidate; explicit resumable mode never falls back."""
     import os
     from pi_platform.adapters.runtime.sqlite_ingestion_cache import SqliteIngestionCache, exclusive_indexer
@@ -266,7 +266,8 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
         raise ValueError('PI_INDEX_ENGINE must be legacy or resumable')
     arguments = dict(target=target, cache_root=cache_root, inventory=inventory,
                      previous_inventory=previous_inventory, settings=settings, cli_overrides=cli_overrides,
-                     restore_only=restore_only, restore_partial=restore_partial, previous_sparse=previous_sparse)
+                     restore_only=restore_only, restore_partial=restore_partial, previous_sparse=previous_sparse,
+                     managed_execution=managed_execution)
     if restore_only and not (Path(target) / 'project-knowledge/manifests/portable-v2.json').is_file():
         raise RestoreRequiresReindex('No portable snapshot is available')
     from pi_platform.adapters.fs.private_cache import ensure_private_cache
@@ -344,7 +345,8 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
 
 
 def _index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
-                      durable_cache=None, portable_plan=None, restore_only=False, restore_partial=False, skip_portable=False, previous_sparse=None):
+                      durable_cache=None, portable_plan=None, restore_only=False, restore_partial=False,
+                      skip_portable=False, previous_sparse=None, managed_execution=None):
     """Parse current files, reuse vectors and return an unpublished runtime."""
     from pi_platform.adapters.config.runtime_configuration_resolver import RuntimeConfigurationResolver
     target, cache_root = Path(target).resolve(), Path(cache_root).resolve()
@@ -446,6 +448,22 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         top_n=config.reranking_top_n,
         timeout_ms=config.reranking_timeout_ms,
     )
+    pool_enabled = (not restore_only and durable_cache is not None
+                    and bool(os.environ.get('PI_EMBED_POOL_PLAN'))
+                    and (cli_overrides or {}).get('embedding_device', 'auto') == 'auto'
+                    and (managed_execution or {}).get('backend', os.environ.get('PI_INFERENCE_BACKEND'))
+                    == os.environ.get('PI_INFERENCE_BACKEND'))
+
+    def report_document_pool(status):
+        from pi_platform.adapters.orchestration.managed_runtime import save_json
+        try:
+            save_json(cache_root / 'document-pool.json', {
+                **status, 'job_id': durable_cache.generation,
+            })
+        except OSError:
+            # A status update is not part of the vector transaction.
+            pass
+
     def build_runtime():
         return build_production_retrieval_runtime(
             cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
@@ -453,6 +471,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             model_cache_dir=config.model_cache_dir,
             prefer_real_usearch=config.dense_index == 'usearch',
             rerank_policy=rerank_policy,
+            enable_document_pool=pool_enabled,
+            on_document_pool_status=report_document_pool if pool_enabled else None,
         )
     pending_paths = set()
     pdf_admission = {}

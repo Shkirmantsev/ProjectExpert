@@ -10,8 +10,15 @@ try {
     # unrelated container in the same project must stay visible.
     $cache = Join-Path $PSScriptRoot 'accelerator'
     $null = Get-OwnedNativeRuntime $cache
+    $poolCache = Join-Path $cache 'pool-vulkan'
+    $null = Get-OwnedNativeRuntime $poolCache
     if (-not $KeepWorkspaceSupervisor -and -not $WorkspacePrepared) { if ($Backup) { Initialize-Workspace @('down','backup') } else { Initialize-Workspace @('down') } }
-    Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml -f compose.accelerator.yaml down
+    $files = @('-f','compose.yaml','-f','compose.accelerator.yaml',
+        '-f','compose.embedding-pool.yaml','--profile','embedding-pool')
+    Invoke-WorkspaceCompose --env-file deployment.env @files down
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop application containers' }
     Stop-OwnedNativeRuntime $cache
+    Stop-OwnedNativeRuntime $poolCache
+    $marker = Join-Path $cache 'embedding-pool.active'
+    if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker }
 } finally { Pop-Location }

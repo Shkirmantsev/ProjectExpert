@@ -7,6 +7,9 @@ $global:Calls = New-Object 'System.Collections.Generic.List[string]'
 $global:StartExit = 0
 $global:ComposeModel = $null
 $global:ComposeDevice = $null
+$global:PoolFixture = $false
+$global:ReplacementFails = $false
+$global:WorkerStopFails = $false
 function global:docker {
     $commandLine = $args -join ' '
     $global:Calls.Add($commandLine)
@@ -14,6 +17,24 @@ function global:docker {
     if ($commandLine -match '^compose .* port production 8765$') {
         # The published port differs from the configured URL printed by start.ps1.
         return '0.0.0.0:9123'
+    }
+    if ($global:PoolFixture -and $commandLine -match 'inference benchmark') {
+        return '{"median_ms":10}'
+    }
+    if ($global:PoolFixture -and $commandLine -match 'inference plan') {
+        return '{"ok":true,"backend":"cuda","device":"CUDA0","fit_target_mib":192}'
+    }
+    if ($global:ReplacementFails -and $commandLine -match 'ps --status running -q production$') {
+        return 'active-production'
+    }
+    if ($global:ReplacementFails -and $commandLine -match 'compose.embedding-pool.*up -d --wait') {
+        $global:ReplacementFails = $false
+        $global:LASTEXITCODE = 7
+        return
+    }
+    if ($global:WorkerStopFails -and $commandLine -match 'stop embedding-cpu') {
+        $global:LASTEXITCODE = 8
+        return
     }
     if ($commandLine -match 'up -d') {
         $global:LASTEXITCODE = $global:StartExit
@@ -128,6 +149,86 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
     try { & (Join-Path $temp 'start.ps1') } catch { $failed = $true }
     if (-not $failed) { throw 'Bundle launcher ignored startup failure' }
     $global:StartExit = 0
+    @'
+function Get-ContainerCudaPlan($RequestedBackend) {
+    $cache = Join-Path $PSScriptRoot 'accelerator'
+    New-Item -ItemType Directory -Force -Path $cache | Out-Null
+    [IO.File]::WriteAllText((Join-Path $cache 'devices-cuda.txt'), '  CUDA0: NVIDIA GeForce')
+    return [pscustomobject]@{ok=$true;backend='cuda';device='CUDA0';fit_target_mib=192;transport='container';rejections=@()}
+}
+function Start-ContainerCudaRuntime($Plan) { return $true }
+'@ | Set-Content -LiteralPath (Join-Path $temp 'container-cuda.ps1')
+    @'
+param($Backend, [switch]$PoolWorker, $Port, $PlanPath)
+if ($Backend -ne 'vulkan' -or -not $PoolWorker -or $Port -ne 8771) { throw 'Wrong worker request' }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-Null
+@{backend='vulkan'; device='Vulkan1'; endpoint="http://172.20.0.1:$Port"; embeddingSmoke=@{ok=$true}} |
+    ConvertTo-Json | Set-Content -LiteralPath $PlanPath
+'@ | Set-Content -LiteralPath $setupPath
+    $global:PoolFixture = $true
+    $env:PI_ACCELERATOR = 'auto'
+    & (Join-Path $temp 'start.ps1')
+    $poolPlan = (Get-Content -LiteralPath (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json).documentPool
+    if ($poolPlan.cuda -ne 'primary' -or $poolPlan.vulkan -ne 'http://172.20.0.1:8771' -or
+        $poolPlan.cpu -ne 'http://embedding-cpu:8769') {
+        throw 'Auto did not publish independent CPU, CUDA and native Vulkan routes.'
+    }
+    if (-not ($global:Calls -match 'compose.embedding-pool-native.yaml.*up -d --pull never embedding-cpu$')) {
+        throw 'The Windows native Vulkan plan must start only the optional CPU container.'
+    }
+    $global:Calls.Clear()
+    $global:ReplacementFails = $true
+    $restored = $false
+    try { & (Join-Path $temp 'start.ps1') } catch {
+        $restored = "$_" -match 'previous embedding plan was reapplied'
+    }
+    if (-not $restored -or -not (Test-Path -LiteralPath (Join-Path $temp 'accelerator/embedding-pool.active')) -or
+        ($global:Calls -match 'stop .*embedding-cpu') -or
+        -not ($global:Calls -match 'compose.embedding-pool-native.yaml up -d --wait')) {
+        throw 'Rollback removed a worker still used by the last active plan'
+    }
+    & (Join-Path $temp 'stop.ps1')
+    if (-not ($global:Calls -match 'compose.embedding-pool.yaml.*--profile embedding-pool down$')) {
+        throw 'Stopping the kit did not address optional worker containers.'
+    }
+    foreach ($stopFails in @($false, $true)) {
+        $planPath = Join-Path $temp 'accelerator/plan.json'
+        $marker = Join-Path $temp 'accelerator/embedding-pool.active'
+        # Simulate the last active plan from before optional workers existed.
+        $oldPlan = '{"ok":true,"backend":"cuda","device":"CUDA0","fit_target_mib":192,"transport":"container"}'
+        [IO.File]::WriteAllText($planPath, $oldPlan)
+        $global:Calls.Clear()
+        $poolCache = Join-Path $temp 'accelerator/pool-vulkan'
+        $identity = Join-Path $poolCache 'runtime-identity.json'
+        $exe = Join-Path $poolCache 'llama-server.exe'
+        $global:fixtureProcess = [pscustomobject]@{Id=58123;Name='llama-server';Path=$exe;StartTime=$started}
+        $global:stoppedNative = $null
+        function global:Get-Process($Id) { return $global:fixtureProcess }
+        function global:Stop-Process($InputObject) { $global:stoppedNative = $InputObject.Id }
+        @{pid=58123;executable=$exe;startedFileTime=[string]$started.ToFileTimeUtc()} |
+            ConvertTo-Json | Set-Content -LiteralPath $identity
+        $global:ReplacementFails = $true
+        $global:WorkerStopFails = $stopFails
+        $restored = $false
+        try { & (Join-Path $temp 'start.ps1') } catch {
+            $restored = "$_" -match 'previous embedding plan was reapplied'
+        }
+        if (-not $restored -or (Get-Content -LiteralPath $planPath -Raw) -ne $oldPlan) {
+            throw 'The failed replacement did not retain the last active plan'
+        }
+        $stop = @($global:Calls -match 'stop embedding-cpu')
+        $restore = @($global:Calls -match 'compose.cuda.yaml up -d --wait')
+        if ($stop.Count -ne 1 -or $restore.Count -ne 1 -or
+            $global:Calls.IndexOf($stop[0]) -ge $global:Calls.IndexOf($restore[0]) -or
+            (Test-Path -LiteralPath $marker) -or $global:stoppedNative -ne 58123 -or
+            (Test-Path -LiteralPath $identity)) {
+            throw 'Rollback left a candidate pool active or retired its workers after restoring production'
+        }
+    }
+    Remove-Item Function:\Get-Process,Function:\Stop-Process
+    Remove-Variable -Name fixtureProcess,stoppedNative -Scope Global -ErrorAction SilentlyContinue
+    $global:WorkerStopFails = $false
+    $global:PoolFixture = $false
     & (Join-Path $repo 'scripts/Start-ProjectIntelligence.ps1') start -Target $temp -NoBrowser
     if (-not ($global:Calls -match '^compose --profile production up -d$')) {
         throw 'Source launcher failed to invoke docker compose as separate arguments'

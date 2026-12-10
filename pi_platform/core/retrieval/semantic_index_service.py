@@ -343,13 +343,23 @@ class SemanticIndexService:
     def embedding_profile_hash(self) -> str:
         return self._embedding_profile_hash
 
-    def _embed_with_isolation(self, requests):
+    @property
+    def document_work_window(self) -> int:
+        if self._batch_size == 1:
+            return self._batch_size
+        return max(self._batch_size, getattr(self._embedding_model, 'document_work_window', 0))
+
+    def _embed_with_isolation(self, requests, *, cancellation=None):
         budget = 16
+        document_embed = getattr(self._embedding_model, 'embed_document_requests', None)
 
         def embed(group):
             nonlocal budget
             try:
-                result = self._embedding_model.embed_requests(group)
+                if document_embed is None:
+                    result = self._embedding_model.embed_requests(group)
+                else:
+                    result = document_embed(group, cancellation=cancellation)
             except EmbeddingInputError:
                 if len(group) == 1:
                     return [None]
@@ -379,10 +389,17 @@ class SemanticIndexService:
             requests.extend(EmbeddingRequest(text=text, role=EmbeddingRole.DOCUMENT,
                 task=EmbeddingTask.SEARCH, image_path=chunk.image_path) for text in texts)
         vectors = []
+        from concurrent.futures import CancelledError
         for offset in range(0, len(requests), window_size):
             if cancellation is not None and cancellation.is_cancelled():
                 return [], [], []
-            vectors.extend(self._embed_with_isolation(requests[offset:offset + window_size]))
+            try:
+                vectors.extend(self._embed_with_isolation(requests[offset:offset + window_size],
+                                                          cancellation=cancellation))
+            except CancelledError:
+                if cancellation is None or not cancellation.is_cancelled():
+                    raise
+                return [], [], []
         records = []
         for chunk, (offset, count) in zip(misses, spans):
             chunk_vectors = vectors[offset:offset + count]
@@ -426,7 +443,7 @@ class SemanticIndexService:
         profile = self._embedding_profile_hash
         cached = self._vector_record_store.get_many([chunk.chunk_id for chunk in chunks], profile)
         misses = [chunk for chunk in chunks if self.compatible_cached_vector(chunk, cached.get(chunk.chunk_id)) is None]
-        records, _, _ = self._embed_records(misses, self._batch_size, cancellation=cancellation)
+        records, _, _ = self._embed_records(misses, self.document_work_window, cancellation=cancellation)
         return len(records)
 
     def embed_active_chunks(
@@ -487,9 +504,7 @@ class SemanticIndexService:
 
         # A dispatcher needs a window wider than one HTTP request to keep
         # its accepted endpoints busy, including when some vectors are cached.
-        window_size = self._batch_size
-        if window_size > 1:
-            window_size = max(window_size, getattr(self._embedding_model, 'document_work_window', 0))
+        window_size = self.document_work_window
         # Spread media across source windows while keeping the canonical
         # activation order and a full text lane inside each request window.
         text_chunks = [chunk for chunk in unique_chunks if not chunk.image_path]

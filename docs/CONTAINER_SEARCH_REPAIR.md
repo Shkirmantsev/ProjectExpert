@@ -133,7 +133,7 @@ not a promise that arbitrary agent-authored prose can never reproduce a source.
   type, base URL, exact chat model and credentials, authorize context sharing,
   then Save and Test. It enhances Ask and Open WebUI answers. Deterministic
   retrieval remains independent. See [configuration and active-mode guide](OPTIONAL_CHAT_AND_EXECUTION_MODE.md).
-- **Active mode** shows the effective embedding CPU/GPU/Hybrid mode and its
+- **Active mode** shows the effective CPU, GPU, Hybrid or Multi-device mode and its
   evidence source separately from requested Auto. Unknown means no reliable
   runtime evidence is available.
 

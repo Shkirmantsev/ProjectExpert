@@ -1,0 +1,65 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "tests/test_managed_document_pool.py",
+    "tests/windows_container_cuda.ps1"
+  ],
+  "decisions": [
+    "GitHub Actions Windows PowerShell 5.1 acceptance awaits a run of the committed fix"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Confirmed both fixture failures in all 17 failed CI jobs and reproduced them locally",
+      "Repaired Python and PowerShell fixtures and replaced the historical untracked context reference",
+      "Reviewed the diff and verified the artifact manifest"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-10T20:34:27+00:00",
+    "id": "fix-pr36-ci",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-10T20:42:38+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Managed document composition test passes with development requirements only",
+      "Windows fixture checks CUDA primary and optional Vulkan independently"
+    ],
+    "goal": "Repair PR 36 acceptance failures on Linux and Windows",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "29 focused Python tests and full harness check passed with requirements-dev only on Linux",
+      "Targeted CUDA, Vulkan and rollback fixtures passed under PowerShell 7 on Linux"
+    ],
+    "pending": []
+  },
+  "working_set": [
+    {
+      "path": "tests/test_managed_document_pool.py",
+      "sha256": "51d514c387b36f40eaf8e65a01d0a236c62eefaa48b412cc8a456c1476a3a62e"
+    },
+    {
+      "path": "tests/windows_container_cuda.ps1",
+      "sha256": "429ffedf8c8dcb87a1b2a0637574ef1ac257b2a43ba3ffe2a11b1b44b32034e7"
+    }
+  ]
+}

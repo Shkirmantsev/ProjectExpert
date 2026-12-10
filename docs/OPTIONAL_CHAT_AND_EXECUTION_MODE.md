@@ -78,7 +78,7 @@ supported. A separate direct Open WebUI connection to LM Studio or another model
 server bypasses ProjectExpert retrieval unless you separately integrate its tools.
 Existing Open WebUI connection settings are not modified by saving this form.
 
-## Active mode: CPU / GPU / Hybrid
+## Active mode: CPU / GPU / Hybrid / Multi-device
 
 The badge next to the embedding setup shows **active embedding execution**, not
 whether a chat model is local/remote and not a guess based on GPU presence:
@@ -86,10 +86,13 @@ whether a chat model is local/remote and not a guess based on GPU presence:
 - **CPU**: loaded native model uses CPU, or the selected managed runtime is the
   CPU-only deployment profile.
 - **GPU**: the loaded native embedding model uses CUDA/MPS.
-- **Hybrid**: the selected managed CUDA/Vulkan embedding profile uses a GPU
+- **Hybrid**: the selected managed embedding profile uses one CUDA or Vulkan
   backend with the multimodal projector forced onto CPU. Its fit policy can
   also place model work on CPU. This describes the selected deployment profile;
   it does not claim a measured number of GPU-offloaded layers.
+- **Multi-device**: at least two compatible workers have completed independent
+  document batches in the current index job. Their labels appear beside the mode.
+  Search and media retain the primary route.
 - **Unknown**: a remote/custom runtime supplies no reliable effective-device
   evidence. The UI explains that limitation instead of claiming Auto means GPU.
 

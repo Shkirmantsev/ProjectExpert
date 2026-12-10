@@ -186,18 +186,22 @@ See the [deployment kit guide](../distribution/deployment/README.md) for default
 GPU prerequisites, Windows lifecycle and firewall scope. Set PI_ACCELERATOR in
 `deployment.env` or your shell before running the same start command:
 
-| Selection | Linux x86_64 | Windows x86_64 / Docker Desktop |
+| Selection | Linux x86_64 | Windows x86_64 with Docker Desktop or Rancher Desktop |
 |---|---|---|
-| auto (default) | Probe CUDA/Vulkan and compare usable inference with CPU | Probe native CUDA/Vulkan and compare with container CPU |
+| auto (default) | Probe CUDA/Vulkan and compare usable inference with CPU | Try container CUDA, native CUDA and native Vulkan in order, then compare the usable GPU route with container CPU |
 | cpu | Managed Gemma Q8_0 CPU sidecar | Same Linux services via WSL2 |
 | vulkan | Gemma sidecar using /dev/dri | Native Gemma service with compatible Vulkan drivers |
-| cuda | Gemma sidecar with NVIDIA Container Toolkit | Native Gemma service with compatible NVIDIA drivers |
+| cuda | Gemma sidecar with NVIDIA Container Toolkit | CUDA sidecar with NVIDIA passthrough, or native Gemma service with a compatible NVIDIA driver and verified CUDA pack |
 
 GPU selection requires a usable runtime device and successful inference. Automatic
-selection requires measured improvement over CPU; unavailable or failed candidates
-fall back to CPU. Integrated GPUs require compatible Vulkan drivers; basic display
-and software rasterizer drivers are not evidence of usable acceleration. CPU thread counts and GPU fit margins come from the runtime plan. The fit
-margin is reserved headroom, not a hard GPU memory consumption limit. Docling OCR remains on CPU.
+selection requires a GPU route at least as fast as CPU on the calibration workload.
+The default fallback for unavailable or failed GPU routes is CPU. Auto can
+also qualify independent CPU, CUDA and integrated Vulkan text workers when the
+combination beats single-route throughput and produces compatible results.
+The primary remains responsible for queries and media. Integrated GPUs require
+compatible Vulkan drivers. The fit margin reserves device headroom. Docling OCR
+runs on CPU. See the [deployment guide](../distribution/deployment/README.md#parallel-document-embeddings)
+for the thresholds, UI labels and idle benchmark.
 The standalone application container uses `gemma-torch`; the deployment kit uses
 `gemma` with its managed GGUF service. Repository images and retained PDF figures
 are supported; audio/video repository ingestion is not exposed. Changing runtime

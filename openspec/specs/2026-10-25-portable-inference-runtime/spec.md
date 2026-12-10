@@ -3,9 +3,10 @@
 ## Purpose
 
 Define how the platform discovers, selects and starts the inference runtime,
-and what happens when the requested accelerator is not usable. The GPU is an
-optimisation, never a startup prerequisite: a deployment MUST run on CPU alone
-and MUST degrade to the validated CPU profile instead of failing.
+and what happens when the requested accelerator is not usable. A deployment
+MUST support CPU-only operation. The default policy MUST fall back to the
+validated CPU profile. Windows strict accelerator startup MAY require the
+explicitly requested GPU backend.
 
 This capability covers the backend candidate order, the evidence a candidate
 MUST present before it is selected, the rejection of software rasterisers, the
@@ -37,6 +38,7 @@ And the report never claims GPU acceleration
 #### Scenario: unavailable GPU degrades instead of failing
 
 Given a host where the selected GPU backend cannot be validated
+And default fallback is enabled
 When the deployment starts
 Then the deployment uses the validated CPU profile
 And the application starts and serves normally
@@ -49,21 +51,23 @@ When the backends are probed
 Then the Vulkan candidate is rejected with an explicit software-device reason
 And the CPU profile is used
 
-### Requirement: a GPU is selected only when it is measurably faster
+### Requirement: automatic GPU selection compares with the CPU baseline
 
-The platform MUST measure the CPU baseline and every validated GPU
-candidate with the same fixed corpus before it selects a backend. A GPU
-candidate MUST only be selected when it is at least 1.10 times faster
-than the CPU baseline; a GPU that works but is slower MUST be rejected
-and the CPU profile MUST be used.
+The deployment launcher MUST compare each GPU route considered for automatic
+selection with the CPU baseline on the same fixed query corpus. The default
+minimum speedup is 1.0x. If no considered GPU route matches or exceeds the CPU
+baseline, the launcher MUST select CPU. The launcher selects a primary
+embedding backend from the validated routes.
 
 The device memory the runtime reports is the FREE figure. The memory
 fit budget MUST be computed from the free memory only: a budget derived
 from the total memory would promise memory the runtime cannot use.
 
 An explicitly selected backend is the operator's decision and MUST NOT
-be second-guessed by the benchmark; it MUST still be validated, and an
-invalid one MUST degrade to the CPU profile.
+be second-guessed by the benchmark. It MUST still be validated. An invalid
+requested backend MUST degrade to CPU under the default policy. Windows with
+`PI_ACCELERATOR_STRICT=1` MUST report failure when it cannot activate the
+explicitly requested CUDA or Vulkan backend.
 
 #### Scenario: a slower GPU is rejected in favour of the CPU baseline
 
@@ -169,3 +173,33 @@ The Windows launcher SHALL extract primary offline assets into a short user-loca
 - **GIVEN** a deployment kit nested in a long Windows project path
 - **WHEN** the launcher verifies a primary offline asset pack
 - **THEN** extraction uses the short user directory and failed verification preserves the existing pack
+
+### Requirement: Managed parallel document embedding
+
+When the managed GGUF deployment uses Auto, it SHALL support independent CPU,
+CUDA and Vulkan document workers where the platform verifies distinct supported
+devices and compatible embedding results. The pool SHALL require repeated
+document-throughput evidence above the fastest single participating route.
+Unavailable or unqualified workers SHALL leave the primary runtime usable.
+
+#### Scenario: Qualified workers index new text
+
+Given three healthy compatible routes with throughput and quality evidence
+When the indexer processes sufficient uncached text
+Then independent text batches may run simultaneously on the CPU, discrete GPU and iGPU
+And valid cached vectors remain reusable under the same embedding profile
+And media and search queries use the primary route
+And the UI identifies the participating backends separately from requested Auto
+
+#### Scenario: An optional endpoint fails during indexing
+
+Given an active document worker pool and an available primary route
+When an optional worker fails to complete a batch
+Then only unfinished work is reassigned
+And the previous published generation remains available under its existing readiness policy
+
+#### Scenario: Restore does not qualify hardware
+
+Given a managed deployment with optional document workers
+When strict restore runs or a refresh contains no document cache misses
+Then document-pool qualification generates no vectors

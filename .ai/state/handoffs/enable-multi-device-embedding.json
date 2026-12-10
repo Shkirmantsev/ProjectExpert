@@ -1,0 +1,51 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Physical CUDA and Vulkan throughput on the work PC and a Linux GPU host awaits hardware acceptance"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Adopted, verified and documented hardware-calibrated CPU CUDA Vulkan document scheduling"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-09T21:42:54+00:00",
+    "id": "enable-multi-device-embedding",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-09T22:18:40+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Normal startup manages independent compatible routes, calibrated dispatch retains single-device fallback, UI reports effective devices, caches and interactive retrieval are preserved"
+    ],
+    "goal": "Integrate simultaneous CPU CUDA Vulkan text embedding in production deployment and expose effective mode",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Final Linux harness passed including 99 OpenSpec items, Docker, restore, indexing and project-context MCP",
+      "46 focused tests, browser device label contract, and PowerShell 7 mocked Windows launch, stop, and ownership fixture",
+      "135.34-second adaptive simulated benchmark compared seven configurations and selected CPU plus CUDA plus Vulkan; controlled regression selects a faster pair"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

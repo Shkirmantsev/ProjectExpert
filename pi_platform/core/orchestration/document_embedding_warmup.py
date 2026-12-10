@@ -12,6 +12,7 @@ class DocumentEmbeddingWarmup:
     def __init__(self, cache, semantic, cancellation, *, portable_chunks=()):
         self.cache = cache
         self.semantic = semantic
+        self.batch_limit = max(32, getattr(semantic, 'document_work_window', 32))
         self.cancellation = cancellation
         self.portable_chunks = portable_chunks
         self.batch = []
@@ -52,7 +53,7 @@ class DocumentEmbeddingWarmup:
                 if self.cancellation.is_cancelled():
                     break
                 self.batch.append(prepared)
-                if len(self.batch) == 32 or not self.started:
+                if len(self.batch) == self.batch_limit or not self.started:
                     completed = self._submit_locked()
             if completed is not None:
                 self._await(completed)

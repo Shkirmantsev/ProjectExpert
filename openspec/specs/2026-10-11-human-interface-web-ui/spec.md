@@ -195,15 +195,17 @@ When a user asks a project question
 Then the response preserves retrieved evidence and explains the chat failure without exposing credentials.
 
 ### Requirement: Effective embedding execution indicator
-The UI SHALL display Active mode separately from the requested Auto/CPU/GPU device. It SHALL report CPU, GPU or Hybrid from actual adapter/deployment evidence and show its source/reason. When evidence is unavailable it SHALL show Unknown rather than guess. A managed GPU embedding profile using a CPU projector SHALL report Hybrid and explain that scope.
+The UI SHALL display Active mode separately from the requested Auto/CPU/GPU device. It SHALL report CPU, GPU, Hybrid or Multi-device from actual adapter/deployment evidence and show its source/reason. When evidence is unavailable it SHALL show Unknown rather than guess. A managed GPU primary with a CPU projector SHALL report Hybrid in the primary execution details.
 
 #### Scenario: Auto selects CPU
 Given automatic deployment selection chose the CPU profile
+And no independent document workers have completed batches
 When the UI shows indexing status
 Then Active mode is CPU, even when the requested device is Auto.
 
 #### Scenario: GPU backend with CPU projector
 Given a managed CUDA or Vulkan profile and a forced CPU projector
+And no independent document workers have completed batches
 When the UI shows indexing status
 Then Active mode is Hybrid with the backend and explanation.
 
@@ -259,3 +261,23 @@ Then the UI indicates that search is unavailable and directs the reader to index
 Given an authorised operator has enabled automatic Git export
 When the update finishes
 Then the UI reports the export outcome and whether files changed, independently of index success.
+
+### Requirement: Show the effective document workers separately from Auto
+
+The UI SHALL report Multi-device with the effective worker names when at
+least two compatible document workers complete independent batches. The
+request selector SHALL continue to show Auto when that policy is requested.
+The primary execution label SHALL remain available for queries and media.
+
+#### Scenario: Parallel document workers and primary search
+
+Given Auto has qualified CPU, CUDA and Vulkan document workers
+When all three complete independent batches in an indexing job
+Then the UI shows Multi-device with CPU, CUDA and Vulkan
+And the selected request remains Auto
+
+#### Scenario: One remaining route
+
+Given a document worker outage leaves one effective route
+When the status is reported
+Then the UI shows the primary execution mode and document fallback detail

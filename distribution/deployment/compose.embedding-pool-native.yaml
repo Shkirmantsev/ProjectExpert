@@ -1,0 +1,9 @@
+services:
+  production:
+    volumes:
+      - type: bind
+        source: ./accelerator
+        target: /accelerator
+        read_only: true
+        bind:
+          create_host_path: false

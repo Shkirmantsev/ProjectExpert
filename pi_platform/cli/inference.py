@@ -382,6 +382,26 @@ def cmd_benchmark(args) -> int:
     import statistics
     import time
 
+    if getattr(args, "workload", "query") == "document-pool":
+        from pi_platform.adapters.retrieval.llama_cpp_embedding_model import LlamaCppEmbeddingModel
+        from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool, configured_document_model
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
+        from pi_platform.core.control.retrieval_settings import CACHE_DIR_NAME
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingModelError
+        try:
+            target = args.target or Path(os.environ.get("PI_TARGET_ROOT", "."))
+            if indexing_progress(target / CACHE_DIR_NAME / 'indexing-state.sqlite').get('state') in {'running', 'ready'}:
+                raise ValueError('Document pool benchmark requires an idle indexer')
+            pool = configured_document_model(LlamaCppEmbeddingModel(timeout=args.timeout))
+            if not isinstance(pool, ManagedDocumentPool):
+                raise ValueError('No managed document workers are configured in this deployment')
+            _, _, report = pool.measure()
+        except (ValueError, EmbeddingModelError, OSError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            return 1
+        print(json.dumps({"ok": True, **report}, indent=2))
+        return 0
+
     if getattr(args, "workload", "query") == "document":
         try:
             print(json.dumps(_benchmark_documents(args), indent=2))
@@ -448,6 +468,18 @@ def cmd_status(args) -> int:
         "http_status": None,
         "models": [],
     }
+    if os.environ.get("PI_EMBED_POOL_PLAN") and (target := os.environ.get("PI_TARGET_ROOT")):
+        from pi_platform.adapters.orchestration.managed_runtime import load_json
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress
+        from pi_platform.core.control.retrieval_settings import CACHE_DIR_NAME
+        root = Path(target) / CACHE_DIR_NAME
+        progress = indexing_progress(root / 'indexing-state.sqlite')
+        status = load_json(root / 'document-pool.json')
+        payload['document_pool'] = {
+            'configured': [name for name in ('cpu', 'cuda', 'vulkan')
+                           if os.environ.get(f'PI_EMBED_POOL_{name.upper()}')],
+            'current_job': status if progress.get('job_id') and status.get('job_id') == progress['job_id'] else {},
+        }
     token = None
     if auth != "none" and payload["key_present"]:
         try:

@@ -306,13 +306,20 @@ document.addEventListener("DOMContentLoaded", function () {
       renderIndexStatus(status);
       var retrieval = status.indexes && status.indexes.retrieval;
       var execution = retrieval && retrieval.execution;
-      show("active-mode", execution ? "Embedding device: " + execution.mode : "Embedding device pending");
-      show("active-mode-detail", execution ? ("Backend: " + execution.backend + " · " +
+      show("active-mode", execution ? "Embedding device: " + execution.mode +
+        (execution.devices && execution.devices.length ? " (" + execution.devices.join(" + ") + ")" : "") :
+        "Embedding device pending");
+      show("active-mode-detail", execution && execution.backend ? ("Backend: " + execution.backend + " · " +
         (!status.ready ? "Index refresh in progress or failed; details below. " : "") +
         (execution.device ? "Device: " + execution.device + " · " : "") +
+        (execution.document_pool ? (
+          execution.document_pool.state === "calibrating" ? "Comparing document throughput. " :
+          execution.document_pool.state === "single" ? "Document worker: " + execution.document_pool.devices.join(", ") + ". " :
+          execution.document_pool.reason ? execution.document_pool.reason + ". " : "") : "") +
         execution.reason +
         (execution.requested_device === "auto" ? " Requested: Auto. " + (execution.rejected || []).map(function (item) { return item.backend + ": " + item.reason; }).join("; ") : "") +
-        " Source: " + execution.source + ". Scope: embedding inference; chat model hardware is managed by its provider.") : "Waiting for an embedding runtime. Auto is a request, not a device.");
+        " Source: " + execution.source + ". Scope: embedding inference; chat model hardware is managed by its provider.") :
+        execution ? "" : "Waiting for an embedding runtime. Auto is a request, not a device.");
     }).catch(function (error) {
       show("bootstrap-status", String(error));
     });
@@ -467,7 +474,7 @@ document.addEventListener("DOMContentLoaded", function () {
       var devices = runtimeCaps.devices[model] || ["auto", "cpu"];
       var select = document.getElementById("embedding-device-select");
       select.innerHTML = "";
-      var labels = {auto:"Auto (measure CPU/GPU; select faster)",cpu:"CPU",vulkan:"GPU / Vulkan",cuda:"GPU / CUDA",mps:"GPU / Apple Metal"};
+      var labels = {auto:"Auto (measure available devices)",cpu:"CPU",vulkan:"GPU / Vulkan",cuda:"GPU / CUDA",mps:"GPU / Apple Metal"};
       devices.forEach(function (device) { select.add(new Option(labels[device], device)); });
       select.value = devices.indexOf(selected) >= 0 ? selected : "auto";
       select.disabled = model === 'gemma' && !runtimeCaps.managed_control;

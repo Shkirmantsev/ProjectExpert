@@ -509,6 +509,8 @@ def build_production_retrieval_runtime(
     rerank_budget: int = DEFAULT_RERANK_BUDGET,
     rerank_policy: RerankPolicy | None = None,
     chunk_catalog: Mapping[str, RetrievalHit] | None = None,
+    enable_document_pool: bool = True,
+    on_document_pool_status: Callable[[dict], None] | None = None,
 ) -> ProductionRetrievalRuntime:
     """Build the production retrieval runtime.
 
@@ -630,8 +632,12 @@ def build_production_retrieval_runtime(
     )
 
     # --- 11. semantic index service --------------------------------
+    document_model = embedding_model_port
+    if enable_document_pool and startup_profile == StartupProfile.PRODUCTION:
+        from pi_platform.adapters.retrieval.managed_document_pool import configured_document_model
+        document_model = configured_document_model(document_model, on_status=on_document_pool_status)
     semantic_index_service = build_semantic_index_service(
-        embedding_model=embedding_model_port,
+        embedding_model=document_model,
         vector_record_store=store,
         dense_index=dense,
         dense_key_store=dense_key_store,

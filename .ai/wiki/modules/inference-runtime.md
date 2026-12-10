@@ -33,8 +33,9 @@ apply the decision produced here.
 - `backend.py` — backend vocabulary and probe value types.
   `BACKEND_PREFERENCE_ORDER` fixes the candidate order
   `cuda -> vulkan -> cpu`; the CPU backend is always available
-  and is the final fallback; a GPU is an optimisation, never a
-  startup prerequisite. Pure data: no I/O, no subprocesses.
+  and is the default fallback. Windows strict accelerator startup
+  requires the explicitly requested GPU backend. Pure data: no I/O,
+  no subprocesses.
 - `device_probe.py` — parses and runs `llama-server
   --list-devices`. `parse_device_list` turns the report into
   `DeviceInfo` records (backend from the name prefix, software
@@ -53,12 +54,27 @@ apply the decision produced here.
 ## CLI
 
 The managed Linux sidecar also exposes an internal authenticated child controller.
-UI apply reuses `select_profile`, the fixed benchmark corpus and the 1.10x Auto
-policy. Only device/fit flags are mutable; failed startup rolls back the child.
+Managed UI Auto compares repeated CPU and GPU throughput on the fixed query
+corpus, validates probe-vector parity, and prefers the eligible GPU when sample
+ranges overlap. Only device/fit flags are mutable; failed startup rolls back the
+child.
 Current mode comes from the live controller, not the initial Compose profile.
 Explicit UI GPU unavailability fails actionably; startup retains CPU downgrade.
 The UI's model binding selection is persisted in ignored target cache state and
 passed through the existing embedding factory before index publication.
+
+Managed Auto can separately qualify CPU, CUDA and integrated Vulkan document
+workers using repeated timed samples and vector and ranking parity. A faster
+subset can win. The primary serves queries and media. The document adapter
+does its first comparison only on substantial text cache misses, with no
+new vector namespace or change to strict Git restore. Selected document routes
+recheck the live pinned model alias and validate vectors before returning them.
+An alternate single route uses the same checks as the dispatcher and falls
+back to the primary for a failed batch. Live throughput increases or decreases
+batch sizes, with a lower weight for noisier single-document measurements.
+Windows rollback preserves workers still used by the prior plan. Linux
+publishes the pool marker after optional worker startup and clears it on a
+successful shutdown.
 
 `python -m pi_platform.cli inference` (`pi_platform/cli/inference.py`)
 exposes three subcommands:
@@ -90,17 +106,14 @@ exposes three subcommands:
   softpipe, …) is never selected.
 - An unavailable or unusable GPU is a DOWNGRADE to the validated
   CPU profile (`reason`: "no candidate validated; cpu baseline is
-  the fallback"), never a startup failure. The CPU baseline
+  the fallback") under the default policy. The CPU baseline
   succeeds with no devices at all, because CPU-only execution
   deliberately disables device use.
-- A GPU that works but is SLOWER than the CPU baseline is also
-  rejected. The launcher measures the CPU baseline and every
-  validated GPU candidate with the same fixed corpus
-  (`inference benchmark`) and a GPU candidate is only selected when
-  it is at least 1.10x faster. The verification host measured a
-  0.72x speed-up for its integrated Vulkan GPU, so the CPU profile
-  was selected there; the Vulkan profile remains available and is
-  used when the operator selects it explicitly.
+- Auto requires a GPU to match or exceed the CPU baseline on the fixed
+  query corpus. Linux measures validated CUDA and Vulkan candidates.
+  Windows compares the GPU route selected by its startup probes with CPU.
+  These measurements cover individual profiles. Explicit GPU selection
+  requires usable inference and skips the CPU speed comparison.
 - The device memory the runtime reports is the FREE figure
   (`(32334 MiB, 30768 MiB free)`), never the total. The fit budget
   is computed from the free memory only, because a budget derived
