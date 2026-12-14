@@ -50,6 +50,12 @@ class EmbeddingInputError(EmbeddingModelError):
 class EmbeddingEndpointError(EmbeddingModelError):
     """The endpoint is unavailable or its response violates the protocol."""
 
+    def __init__(self, message, *, reason="unavailable", retryable=True, recovery_probe=None):
+        super().__init__(message)
+        self.reason = reason
+        self.retryable = retryable
+        self.recovery_probe = recovery_probe
+
 
 class MissingEmbeddingRoleError(EmbeddingModelError):
     """Raised when an embedding call is made without an explicit role.

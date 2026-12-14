@@ -94,6 +94,8 @@ def _checked_endpoints(endpoints):
 def _verify_identity(endpoint, profile_hash):
     try:
         identity=endpoint.identity_probe()
+    except EmbeddingEndpointError:
+        raise
     except Exception as exc:
         raise EmbeddingModelError(f'endpoint {endpoint.name!r} identity could not be verified') from exc
     if (identity != (endpoint.runtime_identity, endpoint.model_identity)
@@ -101,9 +103,12 @@ def _verify_identity(endpoint, profile_hash):
         raise EmbeddingModelError(f'endpoint {endpoint.name!r} identity changed; dispatch refused')
 
 
-def _vectors(endpoint, requests, profile):
+def _vectors(endpoint, requests, profile, cancellation=None):
     _verify_identity(endpoint, profile.identity())
-    output=endpoint.model.embed_requests(requests)
+    _check_cancellation(cancellation)
+    embed = getattr(endpoint.model, 'embed_document_requests', None)
+    output = (embed(requests, cancellation=cancellation) if cancellation is not None and embed
+              else endpoint.model.embed_requests(requests))
     # Recheck after completion so a supervised runtime replacement cannot make
     # otherwise plausible vectors authoritative under a stale identity.
     _verify_identity(endpoint, profile.identity())
@@ -126,9 +131,9 @@ def _initial_rates(endpoints, standalone):
     return [sum(standalone[endpoint.name]) / len(standalone[endpoint.name]) for endpoint in endpoints]
 
 
-def _timed_vectors(endpoint, requests, profile):
+def _timed_vectors(endpoint, requests, profile, cancellation=None):
     started = time.perf_counter()
-    vectors = _vectors(endpoint, requests, profile)
+    vectors = _vectors(endpoint, requests, profile, cancellation)
     return vectors, time.perf_counter() - started
 
 
@@ -138,7 +143,7 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
     pending=deque()
     position=0
     output=[None]*len(requests)
-    healthy=set(range(len(endpoints))) - (failed or set())
+    healthy=set(range(len(endpoints))) - set(failed or ())
     inflight={}
     # At most one batch per endpoint is in flight. This bounds submission memory
     # and avoids concurrently mutating one non-thread-safe model binding.
@@ -159,7 +164,7 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
                 else:
                     break
                 operation = _timed_vectors if rates else _vectors
-                future=pool.submit(operation,endpoints[index],group,profile)
+                future=pool.submit(operation, endpoints[index], group, profile, cancellation)
                 inflight[future]=(index,offset,group,attempts)
             if not inflight:
                 if emergency is not None:
@@ -167,11 +172,14 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
                                    for offset in range(position,len(requests),batch_size))
                     for offset, group, _ in pending:
                         _check_cancellation(cancellation)
-                        output[offset:offset+len(group)]=_vectors(emergency,group,profile)
+                        output[offset:offset+len(group)]=_vectors(emergency, group, profile, cancellation)
                         if on_result is not None:
-                            on_result(emergency.name)
+                            on_result(emergency.name, len(group))
                     return output
-                raise EmbeddingEndpointError('no compatible healthy endpoint remains for pending embeddings')
+                reason, retryable, probe = min((failed or {}).values(),
+                    key=lambda error: error[1], default=('unavailable', True, None))
+                raise EmbeddingEndpointError('no compatible healthy endpoint remains for pending embeddings',
+                                             reason=reason, retryable=retryable, recovery_probe=probe)
             done,_=wait(inflight,return_when=FIRST_COMPLETED)
             for future in done:
                 index,offset,group,attempts=inflight.pop(future)
@@ -180,14 +188,22 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
                 except EmbeddingInputError:
                     raise
                 except Exception as exc:
+                    _check_cancellation(cancellation)
                     healthy.discard(index)
                     if failed is not None:
-                        failed.add(index)
+                        failed[index] = (exc.reason, exc.retryable, exc.recovery_probe) if isinstance(
+                            exc, EmbeddingEndpointError) else ('unavailable', True, None)
                     if on_failure is not None:
                         on_failure(endpoints[index].name)
                     # The retry budget applies to selected workers. The primary
                     # emergency route can take over once none of them remain.
+                    if isinstance(exc, EmbeddingEndpointError) and not exc.retryable:
+                        raise
                     if attempts >= max_retries and (emergency is None or healthy):
+                        if isinstance(exc, EmbeddingEndpointError):
+                            raise EmbeddingEndpointError('embedding endpoint retry budget exhausted',
+                                                         reason=exc.reason, retryable=exc.retryable,
+                                                         recovery_probe=exc.recovery_probe) from exc
                         raise EmbeddingEndpointError('embedding endpoint retry budget exhausted') from exc
                     pending.appendleft((offset,group,attempts+1))
                 else:
@@ -200,7 +216,7 @@ def _dispatch(endpoints, requests, profile, batch_size, max_retries, *,
                             rates[index] += weight * (len(group) / elapsed - rates[index])
                     output[offset:offset+len(group)]=vectors
                     if on_result is not None:
-                        on_result(endpoints[index].name)
+                        on_result(endpoints[index].name, len(group))
     return output
 
 
@@ -250,8 +266,9 @@ class MultiEndpointEmbeddingModel(EmbeddingModelPort):
             raise EmbeddingModelError('measured combined throughput must exceed the fastest standalone endpoint')
         self._batch_size=batch_size
         self._max_retries=max_retries
-        self._failed=set()
+        self._failed={}
         self._completed=set()
+        self.completed_text_inputs = {}
         self._on_failure=on_failure
         self._on_result=on_result
         self._emergency=emergency
@@ -270,7 +287,8 @@ class MultiEndpointEmbeddingModel(EmbeddingModelPort):
             return (*workers, self._emergency.name)
         return workers
 
-    def _record_completion(self, name):
+    def _record_completion(self, name, count):
+        self.completed_text_inputs[name] = self.completed_text_inputs.get(name, 0) + count
         if name not in self._completed:
             self._completed.add(name)
             if self._on_result is not None:
@@ -300,10 +318,16 @@ class MultiEndpointEmbeddingModel(EmbeddingModelPort):
                                  on_result=self._record_completion, emergency=self._emergency,
                                  rates=self._rates, cancellation=cancellation)
         by_position = dict(zip(text_positions, text_results, strict=True))
-        # The parity evidence applies to text only. Keep supported media
-        # singleton requests on the primary and restore original input order.
-        return [by_position[i] if i in by_position else _vectors(self._endpoints[0], [request], self._profile)[0]
-                for i, request in enumerate(requests)]
+        # Text qualification does not authorize media dispatch to pool workers.
+        primary = self._endpoints[0]
+        media = [i for i in range(len(requests)) if i not in by_position]
+        width = 2 if getattr(primary.model, 'media_slots', 1) == 2 else 1
+        for offset in range(0, len(media), width):
+            _check_cancellation(cancellation)
+            positions = media[offset:offset + width]
+            vectors = _vectors(primary, [requests[i] for i in positions], self._profile)
+            by_position.update(zip(positions, vectors, strict=True))
+        return [by_position[i] for i in range(len(requests))]
 
     def embed_request(self, request):
         return self.embed_requests([request])[0]

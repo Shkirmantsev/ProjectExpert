@@ -83,6 +83,64 @@ class EmbeddingRuntimeContracts(unittest.TestCase):
         self.assertEqual(len(vectors), 4)
         self.assertEqual({len(vector) for vector in vectors}, {512})
 
+    def test_interrupt_stops_primary_before_next_http_batch(self):
+        from concurrent.futures import CancelledError
+        adapter = LlamaCppEmbeddingModel(batch_size=1)
+        token = Mock()
+        token.is_cancelled.return_value = False
+
+        def send(batch, check_cancelled):
+            token.is_cancelled.return_value = True
+            return [[1.0]]
+
+        items = [EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT) for i in range(4)]
+        with patch.object(adapter, '_load_runtime_identity', return_value={'text'}), \
+                patch.object(adapter, '_prepare_input', return_value=('text', 1)), \
+                patch.object(adapter, '_embed_group', side_effect=send) as sent:
+            with self.assertRaises(CancelledError):
+                adapter.embed_document_requests(items, cancellation=token)
+            self.assertEqual(sent.call_count, 1)
+
+    def test_two_native_slots_overlap_singleton_media_requests_and_preserve_order(self):
+        import math
+        import os
+        import threading
+        from pi_platform.adapters.retrieval.gguf_artifacts import GEMMA_MODEL_ALIAS
+
+        with patch.dict(os.environ, {"PI_NATIVE_MEDIA_SLOTS": "2"}):
+            adapter = LlamaCppEmbeddingModel()
+            worker = LlamaCppEmbeddingModel(endpoint="http://embedding-cpu:8769")
+        self.assertEqual(worker.media_slots, 1)
+        overlap = threading.Barrier(2, timeout=3)
+
+        def request(path, payload=None):
+            if path == "/v1/models":
+                return {"data": [{"id": GEMMA_MODEL_ALIAS, "architecture": {"input_modalities": ["image"]}}]}
+            self.assertEqual(len(payload["input"]), 1)
+            label = payload["input"][0]["content"][0]["text"]
+            overlap.wait()
+            vector = [0.0] * 768
+            vector[int(label.rsplit(" ", 1)[-1])] = 1.0
+            return {"data": [{"index": 0, "embedding": vector}]}
+
+        with patch.object(adapter, "_request", side_effect=request), patch.object(adapter, "_media_part", return_value={"type": "image_url"}):
+            result = adapter.embed_requests([
+                EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT, image_path="fixture.png") for i in [1, 0]
+            ])
+        self.assertEqual([len(vector) for vector in result], [512, 512])
+        self.assertEqual([vector.index(1.0) for vector in result], [1, 0])
+        self.assertTrue(all(math.isclose(sum(v * v for v in vector), 1.0) for vector in result))
+
+    def test_gguf_rejects_unexpected_755_dimensions_without_truncating(self):
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError
+        adapter = LlamaCppEmbeddingModel()
+        response = {"data": [{"index": 0, "embedding": [1.0] * 755}]}
+        with patch.object(adapter, "_request", return_value=response):
+            with self.assertRaises(EmbeddingEndpointError) as raised:
+                adapter._embed_group(["test"])
+        self.assertEqual(raised.exception.reason, "invalid-response")
+        self.assertFalse(raised.exception.retryable)
+
     def test_gemma_loader_disables_unused_encoders_and_keeps_cpu_float32(self):
         constructor = Mock(return_value=object())
         torch = SimpleNamespace(float32='float32', bfloat16='bfloat16')

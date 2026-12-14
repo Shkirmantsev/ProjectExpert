@@ -101,6 +101,7 @@ class ManagedDocumentPool(EmbeddingModelPort):
         self.worker = None
         self.attempted = False
         self.uncached = 0
+        self._text_inputs = {}
         self.status = {'state': 'waiting', 'devices': []}
 
     @property
@@ -109,6 +110,11 @@ class ManagedDocumentPool(EmbeddingModelPort):
 
     def _report(self, state, devices=(), reason=''):
         status = {'state': state, 'devices': list(devices), 'reason': reason}
+        counts = self._text_inputs.copy()
+        if self.dispatcher is not None:
+            for name, count in self.dispatcher.completed_text_inputs.items():
+                counts[name] = counts.get(name, 0) + count
+        status['completed_text_inputs'] = counts
         if status != self.status:
             self.status = status
             if self.on_status is not None:
@@ -172,38 +178,70 @@ class ManagedDocumentPool(EmbeddingModelPort):
         state = 'degraded' if self.dispatcher.failed_workers else 'active'
         self._report(state, devices, self.status.get('reason', ''))
 
+    def _record_inputs(self, name, count):
+        self._text_inputs[name] = self._text_inputs.get(name, 0) + count
+        self._report(self.status['state'], self.status['devices'], self.status.get('reason', ''))
+
+    def _primary_batch(self, requests, cancellation):
+        embed = getattr(self.primary, 'embed_document_requests', None)
+        if embed is not None:
+            return embed(requests, cancellation=cancellation)
+        return self.primary.embed_requests(requests)
+
     def embed_requests(self, requests):
         return self.embed_document_requests(requests)
 
     def embed_document_requests(self, requests, *, cancellation=None):
         _check_cancellation(cancellation)
         requests = list(requests)
+        # The indexer deliberately interleaves images and text. Qualify and
+        # dispatch the text subset even when media is present in every window.
+        if requests and all(request.role == EmbeddingRole.DOCUMENT for request in requests):
+            media = [i for i, request in enumerate(requests)
+                     if request.image_path or request.audio_path or request.video_path]
+            if 0 < len(media) < len(requests):
+                media_set = set(media)
+                text = [i for i in range(len(requests)) if i not in media_set]
+                output = [None] * len(requests)
+                for positions in (text, media):
+                    vectors = self.embed_document_requests([requests[i] for i in positions], cancellation=cancellation)
+                    for index, vector in zip(positions, vectors, strict=True):
+                        output[index] = vector
+                return output
         text_only = all(request.role == EmbeddingRole.DOCUMENT and not (
             request.image_path or request.audio_path or request.video_path
         ) for request in requests)
-        if not text_only or len(requests) <= _BATCH_SIZE:
+        if not text_only or (len(requests) <= _BATCH_SIZE and self.dispatcher is None and self.worker is None):
             if text_only:
                 self.uncached += len(requests)
-            return self.primary.embed_requests(requests)
+            vectors = self._primary_batch(requests, cancellation)
+            if text_only and requests:
+                self._record_inputs(self.endpoints[0].name, len(requests))
+            return vectors
         self.uncached += len(requests)
         if (not self.attempted and len(requests) >= _MIN_DOCUMENTS and
                 (self.uncached >= _MIN_UNCACHED_FOR_AUTOTUNE or
                  tuple(endpoint.signature() for endpoint in self.endpoints) in _ADMISSION_CACHE)):
             self._qualify(cancellation)
         if self.dispatcher is not None:
-            return self.dispatcher.embed_requests(requests, cancellation=cancellation)
+            vectors = self.dispatcher.embed_requests(requests, cancellation=cancellation)
+            self._worker_completed(self.dispatcher.completed_workers)
+            return vectors
         if self.worker is not None:
             try:
-                vectors = _vectors(self.worker, requests, self.primary.profile())
+                vectors = _vectors(self.worker, requests, self.primary.profile(), cancellation)
             except EmbeddingModelError:
                 _ADMISSION_CACHE.pop(tuple(endpoint.signature() for endpoint in self.endpoints), None)
                 self.worker = None
                 self._report('fallback', reason='The selected document worker could not complete a valid batch')
             else:
                 self._report('single', (self.worker.name,))
+                self._record_inputs(self.worker.name, len(requests))
                 return vectors
         _check_cancellation(cancellation)
-        return self.primary.embed_requests(requests)
+        vectors = self._primary_batch(requests, cancellation)
+        self._record_inputs(self.endpoints[0].name, len(requests))
+        return vectors
 
     def embed_request(self, request):
         return self.primary.embed_request(request)
