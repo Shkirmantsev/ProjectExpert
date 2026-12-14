@@ -10,10 +10,13 @@ $global:ComposeDevice = $null
 $global:PoolFixture = $false
 $global:ReplacementFails = $false
 $global:WorkerStopFails = $false
+$global:FixtureRunning = $false
+$global:RouteFails = $false
 function global:docker {
     $commandLine = $args -join ' '
     $global:Calls.Add($commandLine)
     $global:LASTEXITCODE = 0
+    if ($commandLine -match 'compose.windows-gpu.yaml config$') { $global:RenderedSlots = $env:PI_NATIVE_MEDIA_SLOTS }
     if ($commandLine -match '^compose .* port production 8765$') {
         # The published port differs from the configured URL printed by start.ps1.
         return '0.0.0.0:9123'
@@ -24,9 +27,16 @@ function global:docker {
     if ($global:PoolFixture -and $commandLine -match 'inference plan') {
         return '{"ok":true,"backend":"cuda","device":"CUDA0","fit_target_mib":192}'
     }
-    if ($global:ReplacementFails -and $commandLine -match 'ps --status running -q production$') {
-        return 'active-production'
+    if ($commandLine -match 'ps --status running -q production$') {
+        if ($global:FixtureRunning -or $global:ReplacementFails) { 'a' * 64 }
+        return
     }
+    if ($commandLine -match 'exec -T production python') {
+        if ($global:RouteFails) { $global:LASTEXITCODE = 9 }
+        return
+    }
+    if ($commandLine -match ' (stop production|down)$') { $global:FixtureRunning = $false }
+    if ($commandLine -match '--pull never| embeddings$') { return }
     if ($global:ReplacementFails -and $commandLine -match 'compose.embedding-pool.*up -d --wait') {
         $global:ReplacementFails = $false
         $global:LASTEXITCODE = 7
@@ -38,6 +48,7 @@ function global:docker {
     }
     if ($commandLine -match 'up -d') {
         $global:LASTEXITCODE = $global:StartExit
+        if (-not $global:StartExit) { $global:FixtureRunning = $true }
         $global:ComposeModel = $env:PI_EMBEDDING_MODEL
         $global:ComposeDevice = $env:PI_EMBEDDING_DEVICE
     }
@@ -93,6 +104,15 @@ try {
         '58123' | Set-Content -LiteralPath $pidFile
         @{pid=58123;executable=$nativePath;startedFileTime=[string]$started.ToFileTimeUtc()} |
             ConvertTo-Json | Set-Content -LiteralPath $identityFile
+        $global:fixtureProcess.Path = $null
+        function global:Get-CimInstance { throw 'denied' }
+        $denied = $false
+        try { Stop-OwnedNativeRuntime $nativeCache } catch { $denied = "$_" -match 'native_cim_lookup_failed' }
+        if (-not $denied -or $global:stoppedNative -or -not (Test-Path $identityFile)) { throw 'CIM denial lost ownership evidence' }
+        function global:Get-CimInstance { [pscustomobject]@{ExecutablePath=$nativePath;CreationDate=$started.AddTicks(7)} }
+        if (-not (Get-OwnedNativeRuntime $nativeCache)) { throw 'Rounded CIM timestamp rejected' }
+        Remove-Item Function:\Get-CimInstance
+        $global:fixtureProcess.Path = $nativePath
         $global:fixtureProcess.StartTime = $started.AddSeconds(1)
         Stop-OwnedNativeRuntime $nativeCache
         if ($null -ne $global:stoppedNative -or (Test-Path $pidFile) -or (Test-Path $identityFile)) {
@@ -103,6 +123,16 @@ try {
         Remove-Variable -Name fixtureProcess,stoppedNative -Scope Global -ErrorAction SilentlyContinue
         $env:LOCALAPPDATA = $savedAppData
     }
+    $global:RouteFails = $true
+    foreach ($attempt in 1,2) {
+        $compensated = $false
+        try { & (Join-Path $temp 'start.ps1') } catch { $compensated = "$_" -match 'deployment_activation_compensated' }
+        if (-not $compensated -or $global:FixtureRunning -or
+            -not (Test-Path (Join-Path $temp 'accelerator/activation-pending.json'))) {
+            throw "Failed first activation did not converge on attempt $attempt"
+        }
+    }
+    $global:RouteFails = $false
     & (Join-Path $temp 'start.ps1')
     if (-not ($global:Calls -match 'compose --env-file deployment.env .*up -d --wait --wait-timeout 1800')) {
         throw 'Bundle launcher did not wait for readiness'
@@ -123,13 +153,15 @@ param($Backend,$Model,$Port,$PlanPath)
 $global:SelectedAccelerator = "$Backend/$Model"
 $cache = Join-Path $PSScriptRoot 'accelerator'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
-@{ok=$true; backend=$Backend; device='GPU0'; fit_target_mib=192} | ConvertTo-Json | Set-Content -LiteralPath $PlanPath
+@{ok=$true; backend=$Backend; device='GPU0'; fit_target_mib=192; nativeSlots=2} | ConvertTo-Json | Set-Content -LiteralPath $PlanPath
 '@
     foreach ($model in @('gemma','gemma-gguf')) {
         foreach ($backend in @('vulkan','cuda')) {
             $env:PI_EMBEDDING_MODEL = $model
             $env:PI_ACCELERATOR = $backend
             & (Join-Path $temp 'start.ps1')
+            & (Join-Path $temp 'compose.ps1') config
+            if ($global:RenderedSlots -ne '2') { throw 'Saved native slot count was lost in config' }
             if ($global:SelectedAccelerator -ne "$backend/gemma") { throw 'Windows selected the wrong GPU model' }
             if ($global:ComposeModel -ne 'gemma') { throw 'Container and native runtime models differ' }
             if ($env:PI_EMBEDDING_MODEL -ne $model -or $env:PI_ACCELERATOR -ne $backend) { throw 'Launcher changed the parent model/backend preference' }
@@ -165,6 +197,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-N
 @{backend='vulkan'; device='Vulkan1'; endpoint="http://172.20.0.1:$Port"; embeddingSmoke=@{ok=$true}} |
     ConvertTo-Json | Set-Content -LiteralPath $PlanPath
 '@ | Set-Content -LiteralPath $setupPath
+    & (Join-Path $temp 'stop.ps1')
     $global:PoolFixture = $true
     $env:PI_ACCELERATOR = 'auto'
     & (Join-Path $temp 'start.ps1')
@@ -173,7 +206,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-N
         $poolPlan.cpu -ne 'http://embedding-cpu:8769') {
         throw 'Auto did not publish independent CPU, CUDA and native Vulkan routes.'
     }
-    if (-not ($global:Calls -match 'compose.embedding-pool-native.yaml.*up -d --pull never embedding-cpu$')) {
+    if (-not ($global:Calls -match 'compose.embedding-pool-native.yaml.*up -d --wait --wait-timeout 60 --pull never embedding-cpu$')) {
         throw 'The Windows native Vulkan plan must start only the optional CPU container.'
     }
     $global:Calls.Clear()
@@ -213,16 +246,18 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PlanPath) | Out-N
         try { & (Join-Path $temp 'start.ps1') } catch {
             $restored = "$_" -match 'previous embedding plan was reapplied'
         }
-        if (-not $restored -or (Get-Content -LiteralPath $planPath -Raw) -ne $oldPlan) {
+        $rollback = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
+        if (-not $restored -or $rollback.backend -ne 'cuda' -or $rollback.documentPool -or
+            $rollback.productionContainerId -ne ('a' * 64)) {
             throw 'The failed replacement did not retain the last active plan'
         }
         $stop = @($global:Calls -match 'stop embedding-cpu')
         $restore = @($global:Calls -match 'compose.cuda.yaml up -d --wait')
         if ($stop.Count -ne 1 -or $restore.Count -ne 1 -or
-            $global:Calls.IndexOf($stop[0]) -ge $global:Calls.IndexOf($restore[0]) -or
-            (Test-Path -LiteralPath $marker) -or $global:stoppedNative -ne 58123 -or
+            $global:Calls.IndexOf($stop[0]) -le $global:Calls.IndexOf($restore[0]) -or
+            (Test-Path -LiteralPath $marker) -ne $stopFails -or $global:stoppedNative -ne 58123 -or
             (Test-Path -LiteralPath $identity)) {
-            throw 'Rollback left a candidate pool active or retired its workers after restoring production'
+            throw 'Rollback left a candidate pool active or retired its workers before restoring production'
         }
     }
     Remove-Item Function:\Get-Process,Function:\Stop-Process

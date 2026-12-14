@@ -28,6 +28,21 @@ $previous = $env:LOCALAPPDATA
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('pi-process-' + [Guid]::NewGuid())
 $env:LOCALAPPDATA = $temporary
 try {
+    $lockCache = Join-Path $temporary 'lock-fixture'
+    $firstLock = Enter-NativeDeploymentLock $lockCache
+    try {
+        $blocked = $false
+        try { $otherLock = Enter-NativeDeploymentLock $lockCache; $otherLock.Dispose() }
+        catch { $blocked = $_.Exception.Message -like 'deployment_busy:*' }
+        if (-not $blocked) { throw 'Concurrent lifecycle operation acquired the same kit lock' }
+    } finally { $firstLock.Dispose() }
+    $nextLock = Enter-NativeDeploymentLock $lockCache
+    $nextLock.Dispose()
+    $signal = Join-Path $lockCache 'stop.requested'
+    [IO.File]::WriteAllText($signal, '')
+    $probe = Invoke-PinnedNativeProbe -Executable (Join-Path $env:SystemRoot 'System32/ping.exe') -Arguments @('-t','127.0.0.1') -TimeoutMs 5000 -CancelPath $signal
+    if ($probe.reason -ne 'deployment_stop_requested') { throw 'Managed stop could not interrupt an active wait' }
+    Remove-Item -LiteralPath $signal
     foreach ($case in @(@{root='a'; mode='Legacy'}, @{root='c'; mode='FileTime'})) {
         $directory = Join-Path $temporary ('ProjectExpert/' + $case.root + '/fixture')
         $cache = Join-Path $temporary 'kit'

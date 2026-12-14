@@ -13,11 +13,17 @@ $global:nativeCalls = 0
 $global:vulkanWorkerCalls = 0
 $global:cudaStartFails = $false
 $global:runningProduction = $false
+$global:rejectVulkan = $false
 function global:nvidia-smi { }
 function global:docker {
     $call = $args -join ' '
     $global:cudaCalls.Add($call)
     $global:LASTEXITCODE = 0
+    if ($call -match '--entrypoint python production -c') {
+        $route = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[-1])) | ConvertFrom-Json
+        if ($global:rejectVulkan -and $route.worker -eq 'vulkan') { $global:LASTEXITCODE = 1 }
+        return
+    }
     if ($call -match 'embeddings --list-devices') {
         if ($global:probeFails) { $global:LASTEXITCODE = 7; return }
         'Available devices:'
@@ -32,9 +38,11 @@ function global:docker {
         if ($call -match 'compose.cuda.yaml') { $median = 5; if ($global:gpuSlower) { $median = 20 } }
         @{median_ms=$median} | ConvertTo-Json
     } elseif ($call -match 'ps --status running -q production' -and $global:runningProduction) {
-        'fixture-production-id'
+        'b' * 64
     } elseif ($call -match ' up ') {
+        if ($call -match ' embeddings$|--pull never') { return }
         if ($global:cudaStartFails -and $call -match 'compose.cuda.yaml') { $global:LASTEXITCODE = 71 }
+        else { $global:runningProduction = $true }
         $global:childDevice = $env:PI_GPU_DEVICE
     }
 }
@@ -63,6 +71,7 @@ $global:nativeCalls++
     $env:PI_EMBED_BATCHING = '1'
     $env:PI_SIDECAR_LLAMA_AUTH = 'managed-token'
     $env:PI_EMBED_POOL_VULKAN_PORT = '8771'
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.transport -ne 'container' -or $global:nativeCalls -ne 0) { throw 'Managed CUDA unnecessarily entered native host setup' }
@@ -72,6 +81,7 @@ $global:nativeCalls++
     if (($global:cudaCalls -join "`n") -notmatch 'compose.cuda.yaml config') { throw 'Saved managed CUDA transport was lost' }
     if (($global:cudaCalls -join "`n") -match 'compose.windows-gpu.yaml|--list-devices') { throw 'Read-only config reprobed or switched to native transport' }
     $env:PI_ACCELERATOR = 'auto'
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.backend -ne 'cuda' -or $plan.transport -ne 'container' -or $global:nativeCalls -ne 0) {
@@ -81,30 +91,40 @@ $global:nativeCalls++
         $plan.documentPool.vulkan -ne 'http://172.30.0.1:8771') {
         throw 'Auto did not provision the independent Vulkan document worker alongside container CUDA'
     }
+    if (@($global:cudaCalls -match 'run --rm --no-deps -T --entrypoint python production').Count -lt 2 -or
+        -not ($global:cudaCalls -match 'exec -T production python')) { throw 'Missing worker or consumer route verification' }
+    $global:rejectVulkan = $true
+    & (Join-Path $temp 'compose.ps1') up -d
+    $pool = (Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json).documentPool
+    if ($pool.vulkan -or -not $pool.cpu -or $pool.cuda -ne 'primary') { throw 'An unreachable Vulkan route survived preflight' }
+    $global:rejectVulkan = $false
     $global:gpuSlower = $true
     $global:cudaCalls.Clear()
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.backend -ne 'cpu') { throw 'Auto retained a slower CUDA container' }
     if (($global:cudaCalls -join "`n") -match '(?m) down(?: |$)') { throw 'Calibration tore down production' }
     $env:PI_ACCELERATOR = 'cuda'
     $global:cudaStartFails = $true
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
     if ($plan.backend -ne 'cpu' -or $global:nativeCalls -ne 0) { throw 'Failed managed CUDA startup did not retry the CPU profile' }
     $global:runningProduction = $true
     $global:cudaCalls.Clear()
     $planFile = Join-Path $temp 'accelerator/plan.json'
-    $savedCpuPlan = Get-Content -LiteralPath $planFile -Raw
     $failedActivation = $false
     try { & (Join-Path $temp 'compose.ps1') up -d } catch { $failedActivation = $true }
-    if (-not $failedActivation -or (Get-Content -LiteralPath $planFile -Raw) -cne $savedCpuPlan -or
+    $restored = Get-Content -LiteralPath $planFile -Raw | ConvertFrom-Json
+    if (-not $failedActivation -or $restored.backend -ne 'cpu' -or $restored.productionContainerId -ne ('b' * 64) -or
         -not ($global:cudaCalls -match 'compose.cpu.yaml up -d')) {
         throw 'Failed replacement did not reapply the previous CPU plan'
     }
     $global:runningProduction = $false
     $global:cudaStartFails = $false
     $global:probeFails = $true
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     if ($global:nativeCalls -ne 1) { throw 'Unavailable Docker GPU did not use the existing fallback' }
     $env:PI_ACCELERATOR_STRICT='1'
@@ -121,6 +141,7 @@ $global:nativeCalls++
     if ($env:PI_GPU_DEVICE -ne 'CUDA1' -or $env:PI_ACCELERATOR -ne 'cuda') { throw 'Host environment was changed' }
     $global:probeFails = $false
     $env:PI_GPU_DEVICE = 'CUDA7'
+    $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
     if ($global:nativeCalls -ne 3) { throw 'Container selected a different GPU than the explicit device pin' }
     Write-Output 'PASS: Windows container CUDA preference, saved transport, benchmark policy and fallback without host CUDA installation'
@@ -128,6 +149,6 @@ $global:nativeCalls++
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     Remove-Item Function:docker,Function:nvidia-smi -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,vulkanWorkerCalls,childDevice,cudaStartFails,runningProduction -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,vulkanWorkerCalls,childDevice,cudaStartFails,runningProduction,rejectVulkan -Scope Global -ErrorAction SilentlyContinue
 }
 $global:LASTEXITCODE = 0
