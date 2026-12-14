@@ -6,7 +6,7 @@ Structured source: [handoffs/address-windows-review.json](handoffs/address-windo
 
 Task: `address-windows-review`
 Status: `reviewing`
-Updated: `2026-12-14T23:29:40+00:00`
+Updated: `2026-12-14T23:30:05+00:00`
 Active OpenSpec change: `fix-windows-index-recovery`
 
 ## Objective
@@ -47,11 +47,11 @@ Correct reviewed Windows launcher, cancellation and dispatch regressions
 ## Verification passed
 
 - 141 focused tests passed. Wiki and all 100 OpenSpec items passed. JS syntax and workflow YAML checks passed.
-- Confirmed Windows fixes and OpenSpec artifacts are committed; added the Hermes patch already required by the tracked installer. Parsed all ten pending handoff JSON files and verified their session identities.
+- The clean-install and production reliability rerun passed with 19 tests run and one skip. Validated ten handoff JSON files and their session identities.
 
 ## Verification pending
 
-- Full harness check started. Windows CI fixtures and matched kit acceptance remain pending.
+- Full harness stopped at a sandbox-denied loopback socket. The affected module passed with socket access. Windows CI fixtures and matched kit acceptance remain pending.
 
 ## Next action
 
