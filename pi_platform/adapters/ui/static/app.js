@@ -301,7 +301,23 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById('bootstrap-status').setAttribute('data-attention', String(attention));
   }
 
+  function refreshEmbeddingRetryStatus() {
+    var output = document.getElementById('embedding-retry-status');
+    if (!output) { return; }
+    call('GET', API + '/admin/knowledge/status').then(function (status) {
+      var retry = status.indexRetry;
+      output.hidden = !retry || retry.kind !== 'embedding-endpoint';
+      if (output.hidden) { return; }
+      show(output.id, 'Embedding endpoint · ' + retry.operation + ' · ' + retry.reason +
+        ' · attempt ' + retry.attempts +
+        (retry.retry_at ? ' · next retry ' + new Date(retry.retry_at * 1000).toLocaleTimeString() :
+          ' · verify the runtime, then choose Reindex'));
+    }).catch(function () { output.hidden = true; });
+  }
+
   function refreshBootstrapStatus() {
+    var restoreButton = document.getElementById('knowledge-restore-button');
+    if (restoreButton && restoreButton.getClientRects().length) { refreshEmbeddingRetryStatus(); }
     call("GET", API + "/indexing-status").then(function (status) {
       renderIndexStatus(status);
       var retrieval = status.indexes && status.indexes.retrieval;
@@ -443,7 +459,8 @@ document.addEventListener("DOMContentLoaded", function () {
   if (document.getElementById('knowledge-export-button')) {
     reloadProtected.push(loadKnowledgeSettings);
     document.getElementById('knowledge-restore-button').addEventListener('click', function () {
-      knowledgeAction('restore');
+      var interrupt = window.confirm('Interrupt active indexing if needed to restore the saved index? Choose Cancel to let indexing finish first.');
+      knowledgeAction('restore', {interrupt: interrupt});
     });
     document.getElementById('knowledge-export-button').addEventListener('click', function () {
       knowledgeAction('export');

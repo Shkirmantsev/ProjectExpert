@@ -4,7 +4,7 @@ Canonical files are read-only. Parsed chunks are reused across model switches;
 vectors are persisted by embedding profile. Only callers publish the returned
 candidate after checking the source version and committing its snapshot.
 """
-from pi_platform.core.ingest.failures import CandidateIndexingError
+from pi_platform.core.ingest.failures import CandidateIndexingError, EmbeddingDependencyFailure, RefreshInterrupted
 from dataclasses import replace
 from collections import Counter
 import hashlib
@@ -26,7 +26,8 @@ from .retrieval_composition import build_production_retrieval_runtime
 
 
 class _SourceCancellation(CancellationToken):
-    def __init__(self):
+    def __init__(self, interrupt_event=None):
+        self.interrupt_event = interrupt_event
         from threading import Event
         self.event = Event()
 
@@ -34,7 +35,7 @@ class _SourceCancellation(CancellationToken):
         self.event.set()
 
     def is_cancelled(self):
-        return self.event.is_set()
+        return self.event.is_set() or (self.interrupt_event is not None and self.interrupt_event.is_set())
 
 
 def _parse_source_groups(regular, pdf, *, parallel=True, cancellation=None):
@@ -200,7 +201,7 @@ def _candidate_graph(target, cache_root, cache, *, progress=None):
             tuple(sorted(conflicts, key=lambda edge: (edge.sourceId, edge.targetId, edge.family))), tuple(sorted(stale)))
 
 
-def _index_dense_generation(runtime, active, *, restore_only=False):
+def _index_dense_generation(runtime, active, *, restore_only=False, cancellation=None):
     """Reuse valid ANN files, otherwise rebuild only from valid SQLite vectors."""
     from pi_platform.adapters.runtime.usearch_dense_index import USearchDenseIndex, compute_source_generation
     from pi_platform.core.retrieval.semantic_index_service import IndexingReport
@@ -243,14 +244,14 @@ def _index_dense_generation(runtime, active, *, restore_only=False):
                     persisted_chunk_ids=tuple(chunk.chunk_id for chunk in active),
                 ), True
         dense.reset_candidate(output_dimension=runtime.embedding_model.profile().output_dimension)
-    report = semantic.embed_active_chunks(active, allow_embedding=not restore_only)
+    report = semantic.embed_active_chunks(active, allow_embedding=not restore_only, cancellation=cancellation)
     if isinstance(dense, USearchDenseIndex):
         dense.save_generation(report.source_generation)
     return report, False
 
 
 def index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
-                     restore_only=False, restore_partial=False, previous_sparse=None, managed_execution=None):
+                     restore_only=False, restore_partial=False, previous_sparse=None, managed_execution=None, interrupt_event=None):
     """Return an unpublished candidate; explicit resumable mode never falls back."""
     import os
     from pi_platform.adapters.runtime.sqlite_ingestion_cache import SqliteIngestionCache, exclusive_indexer
@@ -267,7 +268,7 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
     arguments = dict(target=target, cache_root=cache_root, inventory=inventory,
                      previous_inventory=previous_inventory, settings=settings, cli_overrides=cli_overrides,
                      restore_only=restore_only, restore_partial=restore_partial, previous_sparse=previous_sparse,
-                     managed_execution=managed_execution)
+                     managed_execution=managed_execution, interrupt_event=interrupt_event)
     if restore_only and not (Path(target) / 'project-knowledge/manifests/portable-v2.json').is_file():
         raise RestoreRequiresReindex('No portable snapshot is available')
     from pi_platform.adapters.fs.private_cache import ensure_private_cache
@@ -337,6 +338,9 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
             cache.assert_fence()
             cache.finish('ready')
             return runtime
+        except RefreshInterrupted:
+            cache.finish('cancelled')
+            raise
         except BaseException:
             cache.finish('failed')
             raise
@@ -346,7 +350,7 @@ def index_repository(*, target, cache_root, inventory, previous_inventory, setti
 
 def _index_repository(*, target, cache_root, inventory, previous_inventory, settings, cli_overrides=None,
                       durable_cache=None, portable_plan=None, restore_only=False, restore_partial=False,
-                      skip_portable=False, previous_sparse=None, managed_execution=None):
+                      skip_portable=False, previous_sparse=None, managed_execution=None, interrupt_event=None):
     """Parse current files, reuse vectors and return an unpublished runtime."""
     from pi_platform.adapters.config.runtime_configuration_resolver import RuntimeConfigurationResolver
     target, cache_root = Path(target).resolve(), Path(cache_root).resolve()
@@ -364,6 +368,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
     cache_path = cache_root / 'ingestion.json'
     cache = durable_cache if durable_cache is not None else _load_cache(cache_path)
     def progress(stage, total, completed=0, failed=0, degraded=0, state='running'):
+        if interrupt_event is not None and interrupt_event.is_set():
+            raise RefreshInterrupted()
         if durable_cache is not None:
             durable_cache.stage(stage, total, completed, failed, degraded, state=state)
     active_source_ids = {'repo:' + e.path for e in inventory.entries}
@@ -465,19 +471,23 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             pass
 
     def build_runtime():
-        return build_production_retrieval_runtime(
-            cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
-            startup_profile=config.startup_profile, device=config.embedding_device,
-            model_cache_dir=config.model_cache_dir,
-            prefer_real_usearch=config.dense_index == 'usearch',
-            rerank_policy=rerank_policy,
-            enable_document_pool=pool_enabled,
-            on_document_pool_status=report_document_pool if pool_enabled else None,
-        )
+        try:
+            return build_production_retrieval_runtime(
+                cache_root=cache_root / 'indexes', embedding_alias=config.embedding_model,
+                startup_profile=config.startup_profile, device=config.embedding_device,
+                model_cache_dir=config.model_cache_dir,
+                prefer_real_usearch=config.dense_index == 'usearch',
+                rerank_policy=rerank_policy,
+                enable_document_pool=pool_enabled,
+                on_document_pool_status=report_document_pool if pool_enabled else None,
+            )
+        except EmbeddingEndpointError as exc:
+            raise EmbeddingDependencyFailure(exc, operation='startup-check') from exc
+
     pending_paths = set()
     pdf_admission = {}
     runtime = warmup = None
-    cancellation = _SourceCancellation()
+    cancellation = _SourceCancellation(interrupt_event)
     pdf_projection = None
 
     def pdf_projector():
@@ -604,6 +614,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 diagnostics.append({'path': source.metadata.sourcePath, 'sourceHash': source.contentHash,
                                     'family': source.family, 'category': category,
                                     'stage': 'source', 'attempts': 1})
+        if interrupt_event is not None and interrupt_event.is_set():
+            raise RefreshInterrupted()
         if durable_cache is not None and not restore_only:
             from pi_platform.core.ingest.source_failure_report import write_source_failures
             durable_cache.assert_fence()
@@ -621,7 +633,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             raise CandidateIndexingError(dict(Counter(f['category'] for f in failures)))
     except SemanticIndexServiceError as exc:
         if isinstance(exc.__cause__, EmbeddingEndpointError):
-            raise CandidateIndexingError({'transient': 1}) from exc
+            raise EmbeddingDependencyFailure(exc.__cause__, operation='ingestion') from exc
         raise
     finally:
         warmup_scope.close()
@@ -772,7 +784,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             try:
                 runtime.embedding_model.embed_request(EmbeddingRequest(text='startup health check', role=EmbeddingRole.QUERY))
             except EmbeddingEndpointError as exc:
-                raise CandidateIndexingError({'transient': 1}) from exc
+                raise EmbeddingDependencyFailure(exc, operation='startup-check') from exc
         pdf_chunk_ids = {chunk.chunk_id for chunk in active
                          if str(chunk.metadata.get('sourcePath', '')).lower().endswith('.pdf')}
         if pdf_chunk_ids:
@@ -846,7 +858,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                 from pi_platform.adapters.runtime.sqlite_vector_record_store import SqliteVectorRecordStore
                 store = runtime.vector_record_store
                 with store.batch_session() if isinstance(store, SqliteVectorRecordStore) else nullcontext():
-                    report, dense_generation_loaded = _index_dense_generation(runtime, active, restore_only=restore_only)
+                    report, dense_generation_loaded = _index_dense_generation(runtime, active, restore_only=restore_only, cancellation=cancellation)
             except BaseException:
                 if pending_artifacts is not None:
                     # Wait before mutating candidate inputs or closing its
@@ -859,7 +871,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         raise
     except SemanticIndexServiceError as exc:
         if isinstance(exc.__cause__, EmbeddingEndpointError):
-            raise CandidateIndexingError({'transient': 1}) from exc
+            raise EmbeddingDependencyFailure(exc.__cause__, operation='index-embedding') from exc
         if isinstance(exc, EmbeddingIsolationLimit):
             raise CandidateIndexingError({'embedding_input_rejected': 1}) from exc
         raise

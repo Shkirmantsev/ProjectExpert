@@ -296,31 +296,49 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
         self._previous: ProjectVersionState | None = None
         self._failure_path = (Path(cache_root) if cache_root else Path(repo_root) / '.project-intelligence-cache') / 'index-retry.json'
         self._failure = None
+        self._recovery_probe = None
+        self._next_probe = 0.0
         try:
             saved = json.loads(self._failure_path.read_text(encoding='utf-8'))
             if (isinstance(saved, dict) and saved.get('schema_version') == 1
                     and isinstance(saved.get('candidate'), str) and isinstance(saved.get('attempts'), int)
                     and (saved.get('retry_at') is None or isinstance(saved.get('retry_at'), (int, float)))):
                 self._failure = saved
+                # A probe closure cannot be persisted. Rebuild the adapter on
+                # the next eligible poll after restart for transient outages.
+                if (saved.get('kind') == 'embedding-endpoint' and saved.get('retryable') is True
+                        and saved.get('retry_at') is None):
+                    saved['retry_at'] = 0
         except (OSError, ValueError):
             pass
         self._stop = threading.Event()
         self._requested = threading.Event()
         self._request_lock = threading.Lock()
         self._tick_lock = threading.Lock()
+        self._restore_requests = 0
+        self.refresh_cancelled = threading.Event()
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> HeadChange | None:
         with self._tick_lock:
             current = self._read()
             with self._request_lock:
+                if self._restore_requests:
+                    return None
+                self.refresh_cancelled.clear()
                 manual = self._requested.is_set()
                 previous = None if manual else self._previous
                 self._requested.clear()
             candidate = hashlib.sha256(json.dumps([current.head, current.branch, current.working_tree_fingerprint]).encode()).hexdigest()
             if not manual and self._failure and self._failure.get('candidate') == candidate:
                 retry_at = self._failure.get('retry_at')
-                if retry_at is None or time.time() < retry_at:
+                if retry_at is None:
+                    if self._recovery_probe is None or time.monotonic() < self._next_probe:
+                        return None
+                    self._next_probe = time.monotonic() + 60
+                    if not self._recovery_probe():
+                        return None
+                elif time.time() < retry_at:
                     return None
             if current == previous and not (self._failure and self._failure.get("candidate") == candidate):
                 self._pending_edit = None
@@ -350,18 +368,30 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                 current.working_tree_fingerprint,
                 datetime.now(timezone.utc).isoformat(),
             )
+            from pi_platform.core.ingest.failures import RefreshInterrupted
             try:
                 accepted = self.on_change(event)
+            except RefreshInterrupted:
+                self._previous = None
+                raise
             except Exception as exc:
-                from pi_platform.core.ingest.failures import CandidateIndexingError
+                from pi_platform.core.ingest.failures import CandidateIndexingError, EmbeddingDependencyFailure
                 if isinstance(exc, CandidateIndexingError):
                     attempted = getattr(exc, 'candidate_state', current)
                     candidate = hashlib.sha256(json.dumps([attempted.head, attempted.branch, attempted.working_tree_fingerprint]).encode()).hexdigest()
                     attempts = (self._failure.get('attempts', 0) if self._failure and self._failure.get('candidate') == candidate else 0) + 1
+                    dependency = isinstance(exc, EmbeddingDependencyFailure)
+                    delayed = exc.retryable and attempts < 5
+                    blocked_state = 'blocked-by-embedding-endpoint' if dependency else 'blocked-by-source-errors'
                     self._failure = {'schema_version': 1, 'candidate': candidate,
                         'categories': exc.categories, 'attempts': attempts,
-                        'state': 'retry-delayed' if exc.retryable and attempts < 5 else 'blocked-by-source-errors',
-                        'retry_at': time.time() + min(300, 5 * 2 ** min(attempts, 6)) if exc.retryable and attempts < 5 else None}
+                        'state': 'retry-delayed' if delayed else blocked_state,
+                        'retry_at': time.time() + min(300, 5 * 2 ** min(attempts, 6)) if delayed else None}
+                    self._recovery_probe = exc.recovery_probe if dependency and exc.retryable else None
+                    self._next_probe = time.monotonic() + 60
+                    if dependency:
+                        self._failure['retryable'] = exc.retryable
+                        self._failure.update(kind='embedding-endpoint', operation=exc.operation, reason=exc.reason)
                     self._persist_failure()
                 # Explicit refreshes may target the already accepted version.
                 # Preserve the retry even for deterministic/manual polling.
@@ -373,20 +403,46 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
             self._previous = accepted if isinstance(accepted, ProjectVersionState) else current
             if self._failure is not None:
                 self._failure = None
+                self._recovery_probe = None
                 self._failure_path.unlink(missing_ok=True)
             return event
 
-    def restore(self, restore):
+    def interrupt_refresh(self):
+        with self._request_lock:
+            self.refresh_cancelled.set()
+
+    def restore(self, restore, *, interrupt=False, on_wait=None, on_start=None):
         """Serialize explicit restore with polling and accept only a complete result."""
-        with self._tick_lock:
-            result, published = restore()
-            if published is not None:
-                self._previous = published
-                self._pending_edit = None
-                if self._failure is not None:
-                    self._failure = None
-                    self._failure_path.unlink(missing_ok=True)
-            return result
+        with self._request_lock:
+            self._restore_requests += 1
+            if interrupt and self._tick_lock.locked():
+                self.refresh_cancelled.set()
+        try:
+            if on_wait and self._tick_lock.locked():
+                on_wait()
+            with self._tick_lock:
+                if on_start:
+                    on_start()
+                result, published = restore()
+                if published is not None:
+                    self._previous = published
+                    self._pending_edit = None
+                    if self._failure is not None:
+                        self._failure = None
+                        self._recovery_probe = None
+                        self._failure_path.unlink(missing_ok=True)
+                return result
+        finally:
+            with self._request_lock:
+                self._restore_requests -= 1
+
+    def indexing_retry_status(self):
+        """Return a sanitized status snapshot for the administrator."""
+        failure = self._failure
+        if not failure:
+            return None
+        return {key: failure[key] for key in ('state', 'kind', 'operation', 'reason', 'attempts', 'retry_at')
+                if key in failure}
 
     def _persist_failure(self):
         self._failure_path.parent.mkdir(parents=True, exist_ok=True)
@@ -400,9 +456,12 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
             self._requested.set()
 
     def _run(self) -> None:
+        from pi_platform.core.ingest.failures import RefreshInterrupted
         while not self._stop.is_set():
             try:
                 self.poll_once()
+            except RefreshInterrupted:
+                pass
             except Exception as exc:
                 if self._on_error:
                     self._on_error(exc)

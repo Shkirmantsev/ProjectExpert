@@ -1192,6 +1192,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             service=service,
             readiness=readiness,
             cache_root=cache_root,
+            interrupt_event=monitor.refresh_cancelled,
         )
         first_refresh = False
         print(json.dumps({"status": "ready", **summary}), flush=True)
@@ -1237,7 +1238,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                     server.refresh_requested()
                 raise
         elif kind == 'knowledge.restore':
-            return _restore_served_target(knowledge_sync, monitor, service._retrieval)
+            status = details.get('_status')
+            return _restore_served_target(knowledge_sync, monitor, service._retrieval,
+                interrupt=details.get('interrupt', False),
+                on_wait=(lambda: status('Restore waiting for the active indexing operation to finish or yield')) if status else None,
+                on_start=(lambda: status('Verifying and restoring saved index')) if status else None)
         elif kind == 'knowledge.export':
             return knowledge_sync.export()
         elif kind == 'knowledge.publish':
@@ -1262,6 +1267,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         target, on_change=refresh, on_error=failed, cache_root=cache_root,
         debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
     )
+    server.admin_routes.interrupt_refresh = monitor.interrupt_refresh
+    server.admin_routes.restore_progress_supported = True
+    server.admin_routes.indexing_retry_status = monitor.indexing_retry_status
     server.refresh_requested = monitor.request_refresh
     server.start_background()
     print(json.dumps({
@@ -2332,7 +2340,7 @@ def _local_hf_snapshot(model_id: str) -> Optional[Path]:
         return snapshot if snapshot.is_dir() else None
 
 
-def _restore_served_target(knowledge_sync, monitor, retrieval):
+def _restore_served_target(knowledge_sync, monitor, retrieval, **coordination):
     """Run explicit restore without requesting the monitor's normal build."""
     from ..core.sync.version_monitor import ProjectVersionState
     from ..ports import RuntimeNotReadyError
@@ -2350,7 +2358,7 @@ def _restore_served_target(knowledge_sync, monitor, retrieval):
         version = retrieval.version
         return result, ProjectVersionState(version.head, version.branch, version.working_tree_fingerprint)
 
-    return monitor.restore(restore)
+    return monitor.restore(restore, **coordination)
 
 
 def _refresh_served_target(target, *, service, readiness, cache_root, **selection):
@@ -2359,13 +2367,19 @@ def _refresh_served_target(target, *, service, readiness, cache_root, **selectio
 
     handle = service._retrieval.handle
     same_checkout = handle is not None and service._retrieval._same_checkout(handle.version)
-    if (not same_checkout and os.environ.get('PI_INDEX_ENGINE', 'resumable') == 'resumable'
-            and (target / 'project-knowledge/manifests/portable-v2.json').is_file()):
+    if same_checkout:
+        restore_decision = 'same-checkout'
+    elif os.environ.get('PI_INDEX_ENGINE', 'resumable').strip().lower() != 'resumable':
+        restore_decision = 'legacy-engine'
+    elif not (target / 'project-knowledge/manifests/portable-v2.json').is_file():
+        restore_decision = 'manifest-missing'
+    else:
+        restore_decision = 'partial-catchup'
         try:
             restored = _bootstrap_and_index_target(target, service=service, readiness=readiness,
                 cache_root=cache_root, restore_only=True, restore_partial=True, **selection)
         except RestoreRequiresReindex:
-            pass
+            restore_decision = "snapshot-incompatible"
         else:
             runtime = service._retrieval.runtime
             if runtime.extra['portable_catchup'] is None:
@@ -2375,9 +2389,13 @@ def _refresh_served_target(target, *, service, readiness, cache_root, **selectio
                 execution = apply_selection(cache_root, restored['active_model'], restored['device'])
                 if execution is not None:
                     runtime.extra['managed_execution'] = execution
+                restored['restore_decision'] = 'complete-import'
                 return restored
-    return _bootstrap_and_index_target(target, service=service, readiness=readiness,
-                                       cache_root=cache_root, **selection)
+    print(json.dumps({"status": "restore-decision", "reason": restore_decision}), flush=True)
+    result = _bootstrap_and_index_target(target, service=service, readiness=readiness,
+                                         cache_root=cache_root, **selection)
+    result['restore_decision'] = restore_decision
+    return result
 
 
 def _bootstrap_and_index_target(
@@ -2390,11 +2408,13 @@ def _bootstrap_and_index_target(
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
     restore_partial: bool = False,
+    interrupt_event=None,
 ) -> dict:
     """Serialize a complete candidate build and fail closed until publication."""
     import hashlib
     from dataclasses import replace
     from ..core.sync import ProjectLock
+    from ..core.ingest.failures import RefreshInterrupted
     from ..core.sync.restore_contract import RestoreRequiresReindex
     from ..core.sync.readiness import DefaultKnowledgeReadiness
     from ..adapters.ui.composition import persist_readiness
@@ -2420,6 +2440,7 @@ def _bootstrap_and_index_target(
                     result = _bootstrap_and_index_target_locked(
                         target, model_alias=model_alias, device=device,
                         service=service, readiness=readiness, cache_root=cache_root, restore_only=restore_only, restore_partial=restore_partial,
+                        interrupt_event=interrupt_event,
                     )
                     if workspace is not None:
                         from ..core.runtime.runtime_checkpoint import atomic_json
@@ -2428,7 +2449,7 @@ def _bootstrap_and_index_target(
                             "index_generation": result["active_index_generation"],
                         })
                     return result
-        except RestoreRequiresReindex:
+        except (RestoreRequiresReindex, RefreshInterrupted):
             # Expected for incomplete snapshots. Keep the last published
             # generation and its readiness state available.
             raise
@@ -2462,6 +2483,7 @@ def _bootstrap_and_index_target_locked(
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
     restore_partial: bool = False,
+    interrupt_event=None,
 ) -> dict:
     """Execute the full target bootstrap: settings → hydrate/reconcile →
     incremental source discovery → retrieval runtime composition →
@@ -2565,7 +2587,7 @@ def _bootstrap_and_index_target_locked(
             target=target, cache_root=cache_root, inventory=merged_inv,
             previous_inventory=prev_inv, settings=settings, restore_only=restore_only, restore_partial=restore_partial,
             previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
-            managed_execution=managed_execution,
+            managed_execution=managed_execution, interrupt_event=interrupt_event,
             cli_overrides={
                 **operator_overrides,
                 **({"embedding_model": model_alias} if model_alias else {}),
@@ -2579,6 +2601,9 @@ def _bootstrap_and_index_target_locked(
             # never re-read here and accidentally swallow a later source edit.
             exc.candidate_state = before
         raise
+    if interrupt_event is not None and interrupt_event.is_set():
+        from ..core.ingest.failures import RefreshInterrupted
+        raise RefreshInterrupted()
     runtime.extra['reconciled_stale_ids'] = tuple(sorted(set(hydrate_report.stale_fact_ids)
         | set(transient_readiness._reconcile_report.stale_fact_ids)))
     if managed_execution is not None:

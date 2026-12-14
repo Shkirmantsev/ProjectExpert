@@ -478,9 +478,9 @@ class SqliteIngestionCache:
             now = time.time()
             self._db.execute('UPDATE index_jobs SET state=?,updated_at=? WHERE job_id=? AND fence=?',
                              (state, now, self.generation, self.fence))
-            if state == 'failed':
-                self._db.execute("UPDATE index_stages SET state='failed',updated_at=? WHERE job_id=? AND state='running'",
-                                 (now, self.generation))
+            if state in {'failed', 'cancelled'}:
+                self._db.execute("UPDATE index_stages SET state=?,updated_at=? WHERE job_id=? AND state='running'",
+                                 (state, now, self.generation))
 
 
 class SourceBufferedCache:
