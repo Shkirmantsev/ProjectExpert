@@ -175,3 +175,52 @@ kit/image and operator environment, or select `PI_ACCELERATOR=cpu` / verified
 `vulkan` and disable the optional CUDA source. Retain all model, workspace,
 SQLite/index volumes, cache directories and Git knowledge. Never use `down -v`,
 volume prune, a TLS bypass or driver replacement as recovery steps.
+
+## Recovering an interrupted activation
+
+Windows start and stop serialize launcher operations for the same kit.
+A managed stop can interrupt a Compose readiness wait and waits up to 60
+seconds for the launcher lock. If Docker state is unknown, the launcher
+preserves workers and `accelerator/activation-pending.json`.
+Once Docker responds, retry managed start to revalidate the plan. Managed stop
+can remove the containers before attempting native cleanup. When native
+process ownership is ambiguous, inspect the reported identity failure and
+keep the ownership records for cleanup. Never stop a process based on its
+port or PID alone.
+
+`PI_EMBED_POOL_THREADS` overrides the per-worker thread request. On Auto
+with a CUDA candidate, the launcher caps optional CPU and Vulkan document
+workers against a shared host-derived ceiling before either starts. The
+parser and primary native runtime have independent limits.
+
+For the opt-in two-slot experiment, set `PI_NATIVE_PARALLEL=2` in
+deployment.env and perform a managed stop and start. Each slot retains
+4096 tokens with the shipped profile. Client media requests remain
+singleton requests and use the native primary. Check peak VRAM, shared
+memory and query p95 before retaining two slots. Revert with a managed stop,
+remove the setting, and start again.
+
+A failed non-strict first container CUDA start retries on CPU once.
+If first activation still fails, the launcher can stop its one newly
+observed production service after rechecking the running ID. A failed
+replacement can restore the old primary and its reachable pool. A rollback
+still reports the requested start as failed. Check the saved plan before
+retrying. A cleanup warning means managed stop should be retried.
+
+## Investigating low GPU activity
+
+1. Check the actual backend, transport and documentPool in
+   `accelerator/plan.json`. A reachable route must also pass the indexing
+   benchmark before it receives pooled text. Keep Auto and batching enabled
+   for this comparison. Explicit device selection can bypass the pool.
+2. On the active runtime volume, compare `document-pool.json` with the
+   current indexing job ID. Record state, devices, reason and
+   `completed_text_inputs` at two points during embedding. Counts include
+   repeated text inputs and exclude queries, media and calibration.
+   Small updates and cache hits may never qualify the pool. Cold calibration
+   needs 1,024 uncached text inputs and a window of at least 65.
+3. Compare CUDA compute and Intel compute activity during the same interval
+   with new vectors per second, parser throughput, query p95 and memory.
+   A flat counter for an eligible worker warrants checking its route and
+   benchmark result. A media-heavy window keeps images on the primary.
+   Do not infer a throughput improvement from GPU percentages alone.

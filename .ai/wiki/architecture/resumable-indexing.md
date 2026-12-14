@@ -69,3 +69,15 @@ Full offline OCI asset release,
 hardware acceptance and automatic artifact GC remain open;
 the operator guide enumerates these differences from the supplied full design.
 Do not infer production performance or complete release readiness from unit tests.
+
+## Restore and embedding dependencies
+
+The monitor serializes restore and refresh. An authorized restore can wait
+or request a cooperative yield before publication. The administrative retry
+state distinguishes endpoint dependency failures from file failures, with
+bounded probing for a suspended GGUF route and one recovery attempt on
+restart for a suspended transient endpoint. Restore escalation reuses the
+active job. Interruption preserves completed vectors without consuming a
+source retry. Mixed document windows keep media on the primary and record
+completed text counts by backend in `document-pool.json`. See the
+[operator guide](../../../docs/PRODUCTION_INDEXING_RESUME.md).

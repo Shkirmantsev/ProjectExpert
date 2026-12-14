@@ -235,3 +235,25 @@ evidence, not something inferred from source changes.
 The opt-in [portable snapshot workflow](GIT_PORTABLE_CANONICAL_SYNC.md) exports
 approved published source results as bounded text and imports compatible results
 before parsing on another checkout. SQLite backups remain local recovery state.
+
+## Endpoint failures and restore coordination
+
+An embedding dependency failure carries a separate retry state with no failed
+file count. Operators can read the operation, error class, attempts and next
+retry in the administrative knowledge status response. A transient GGUF
+failure with a health probe can resume after the authenticated model route
+recovers. After exhausting candidate retries, the in-process probe runs at
+most once per minute and generates no embeddings. After application restart,
+an explicitly suspended failure may require Reindex.
+
+Restore requests can wait for active indexing or request a cooperative yield
+using the restore confirmation. Wait and verification messages appear in
+the job status. Source and embedding batch boundaries allow pending work to
+yield before publication. Atomic commits drain under their existing fences.
+Cold restore reports the selected reuse or fallback decision in the launcher log.
+
+`PI_PDF_WORKER_REUSE=1` allows one isolated converter process to handle at
+most two PDF sources during an indexing pass. Each source has its own spool,
+timeout and commit. The default retains one process per source. Reuse
+requires sufficient memory admission under the same worker limit. Compare
+RSS and wall time on the same corpus before enabling it in production.
