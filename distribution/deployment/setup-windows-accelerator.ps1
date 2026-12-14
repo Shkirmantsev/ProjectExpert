@@ -185,11 +185,24 @@ foreach ($candidate in $candidates) {
     $pinned = Get-WorkspaceValue 'PI_GPU_DEVICE'
     if ($PoolWorker) {
         $pinned = ''
-        $text = (($text -split '\r?\n') | Where-Object {
+        $devices = @($text -split '\r?\n' | Where-Object {
             $_ -match '^\s*Vulkan[0-9]+:' -and $_ -match 'Intel|AMD|Radeon' -and
-            $_ -match 'INTEGRATED_GPU|INTEGRATED GPU' -and
             $_ -notmatch 'NVIDIA|lavapipe|llvmpipe|SwiftShader|softpipe|software'
-        }) -join "`n"
+        })
+        $integrated = @($devices | Where-Object { $_ -match 'INTEGRATED_GPU|INTEGRATED GPU' })
+        if ($integrated.Count -eq 0 -and (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)) {
+            # Iris Xe MAX is discrete. Only admit the known integrated adapter
+            # when the Vulkan and Windows inventories each identify it uniquely.
+            $iris = '(?i)Intel(?:\(R\))?\s+Iris(?:\(R\))?\s+Xe\s+Graphics'
+            $irisDevices = @($devices | Where-Object {
+                $_ -match "^\s*Vulkan[0-9]+:\s*${iris}\s*\("
+            })
+            $controllers = @(Get-CimInstance -ClassName Win32_VideoController -OperationTimeoutSec 3 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match "^${iris}$" })
+            if ($irisDevices.Count -eq 1 -and $controllers.Count -eq 1) { $integrated = $irisDevices }
+        }
+        if ($integrated.Count -gt 1) { throw 'native_device_ambiguous: multiple integrated devices reported' }
+        $text = $integrated -join "`n"
         if (-not $text) { throw 'native_device_not_found: no independent integrated Vulkan device was reported' }
     }
     if ($pinned) {
@@ -332,6 +345,10 @@ function Test-NativeServingPath {
     $plan | Add-Member -NotePropertyName embeddingSmoke -NotePropertyValue @{ok=$true;dimension=768;medianMs=$result.median_ms;route=$result.route} -Force
 }
 
+$slots = 1
+if (-not $PoolWorker) { $slots = Get-NativePrimarySlots }
+$plan | Add-Member -NotePropertyName nativeSlots -NotePropertyValue $slots -Force
+
 # An already-running matching service can be reused, but never kill a process by port.
 $localModelsUrl = "http://127.0.0.1:${Port}/v1/models"
 $models = $null
@@ -343,7 +360,9 @@ if ($models) {
     if (-not (Test-Path -LiteralPath $identityPath)) { throw 'native_server_conflict: stop the prior accelerator explicitly before reusing an unowned endpoint' }
     $identity = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
     $owned = Get-OwnedNativeRuntime $cache
-    if (-not $owned -or $owned.Path -ne $server.FullName -or $identity.backend -ne $backend -or $identity.device -ne $device -or
+    $existingSlots = if ($identity.nativeSlots) { [int]$identity.nativeSlots } else { 1 }
+    if ($existingSlots -ne $slots) { throw 'native_slot_change_requires_stop: run platform-stop before changing PI_NATIVE_PARALLEL' }
+    if (-not $owned -or $identity.executable -ne $server.FullName -or $identity.backend -ne $backend -or $identity.device -ne $device -or
         ($identity.port -and $identity.port -ne $Port)) {
         throw 'native_server_conflict: stop the previous accelerator before switching runtime or device'
     }
@@ -381,9 +400,10 @@ for ($index=0; $index -lt $plan.server_args.Count; $index++) {
     $serverArgs += $value
 }
 if ($PoolWorker) {
-    $threads = [string][Math]::Min(8, [Math]::Ceiling([Environment]::ProcessorCount / 4))
+    $threads = Get-DocumentPoolThreads
     $serverArgs += @('--threads',$threads,'--threads-batch',$threads)
 }
+$serverArgs = @(Set-NativeSlotArguments $serverArgs $slots)
 $arguments = @($serverArgs | ForEach-Object { ConvertTo-NativeArgument $_ })
 $previousNativePath = $env:PATH
 try {
@@ -395,7 +415,7 @@ $nativeReady = $false
 try {
     Write-NativeRuntimeJson (Join-Path $cache 'runtime-identity.json') @{
         pid=$process.Id; executable=$server.FullName; backend=$backend; device=$device
-        port=$Port; startedFileTime=[string]$process.StartTime.ToFileTimeUtc()
+        port=$Port; nativeSlots=$slots; startedFileTime=[string]$process.StartTime.ToFileTimeUtc()
     }
     [IO.File]::WriteAllText((Join-Path $cache 'runtime.pid'), [string]$process.Id)
 
@@ -403,6 +423,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $cache 'device.txt'), $device)
     $ready = $false
     for ($attempt = 0; $attempt -lt 120; $attempt++) {
+        Assert-DeploymentContinuing
         if ($process.HasExited) {
             $failureCode = 'native_server_exit'
             $errorLog = Join-Path $cache 'runtime-error.log'

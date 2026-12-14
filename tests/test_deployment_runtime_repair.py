@@ -26,6 +26,31 @@ def exporter():
 
 
 class DeploymentRuntimeRepairTests(unittest.TestCase):
+    def test_windows_route_probe_checks_primary_and_worker_identity(self):
+        import base64
+        from pi_platform.adapters.retrieval.llama_cpp_embedding_model import LlamaCppEmbeddingModel
+        from pi_platform.adapters.retrieval.gguf_artifacts import GEMMA_MODEL_ALIAS
+        from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError
+
+        script = (BUNDLE / 'compose.ps1').read_text()
+        probe = script.split("$probe = @'\n", 1)[1].split("\n'@", 1)[0]
+        expected = dict(backend="cuda", transport="container", endpoint="http://embeddings:8769",
+                        cpu="http://embedding-cpu:8769", cuda="primary", vulkan="", worker="")
+        env = dict(PI_TARGET_ROOT="/", PI_INFERENCE_BACKEND="cuda", PI_LLAMA_ENDPOINT=expected["endpoint"],
+                   PI_EMBED_POOL_CPU=expected["cpu"], PI_EMBED_POOL_CUDA="primary")
+        config = base64.b64encode(json.dumps(expected).encode()).decode()
+        with patch.object(os, 'geteuid', return_value=1000, create=True), \
+                patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['probe', config]), \
+                patch.object(LlamaCppEmbeddingModel, '_request', autospec=True) as request:
+            valid = {"data": [{"id": GEMMA_MODEL_ALIAS}]}
+            request.return_value = valid
+            exec(probe, {})
+            self.assertEqual([(call.args[0].endpoint, call.args[1]) for call in request.call_args_list],
+                             [(expected["endpoint"], "/v1/models"), (expected["cpu"], "/v1/models")])
+            request.side_effect = [valid, {"data": [{"id": "wrong"}]}]
+            with self.assertRaises(EmbeddingEndpointError):
+                exec(probe, {})
+
     def test_fresh_kit_binds_release_image_and_upgrade_preserves_override(self):
         with tempfile.TemporaryDirectory() as raw:
             source, dest = Path(raw) / 'source', Path(raw) / 'kit'
