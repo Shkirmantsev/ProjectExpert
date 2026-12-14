@@ -799,7 +799,7 @@ class LocalPipelineDriver(PipelineDriverPort):
         return report(category.value, message)
 
     def run_many(self, sources, project_root, *, cancellation=None, cache=None, worker_limit=None, on_report=None):
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
         import logging
         log = logging.getLogger(__name__)
         active = cache if cache is not None else self._cache
@@ -818,6 +818,8 @@ class LocalPipelineDriver(PipelineDriverPort):
             "peak_reserved_bytes": 0, "minimum_memory_budget_bytes": None,
             "serialized_sources": 0, "unknown_estimates": 0,
             "memory_limited_sources": 0,
+            "exclusive_drain_seconds": 0.0,
+            "admission_wait_seconds": 0.0,
         }
 
         def execute(source, *, exclusive=False):
@@ -846,19 +848,38 @@ class LocalPipelineDriver(PipelineDriverPort):
                     break
             return tuple(reports)
 
-        pending = []
+        pending = {}
+        completed = {}
         reserved = 0
 
-        def collect_first():
+        def collect(*, ordered=False):
             nonlocal reserved
-            future, estimate = pending.pop(0)
-            result = future.result()
-            reserved -= estimate
-            return accept(result)
+            if ordered:
+                # Close the oldest gap when the bounded reorder window fills.
+                done = {min(pending, key=lambda future: pending[future][0])}
+            else:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            can_continue = True
+            for future in sorted(done, key=lambda future: pending[future][0]):
+                index, estimate = pending.pop(future)
+                result = future.result()
+                reserved -= estimate
+                completed[index] = result
+                can_continue &= result.error_category not in fatal_categories
+            while len(reports) in completed:
+                reports.append(completed.pop(len(reports)))
+            return can_continue
+
+        def ordered_reports():
+            # Stop admission on a fatal report, but account for every submitted
+            # job, including jobs that committed while the failure was observed.
+            while pending:
+                collect()
+            return tuple(reports)
 
         try:
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                for source in sources:
+                for index, source in enumerate(sources):
                     if cancellation is not None and cancellation.is_cancelled():
                         break
                     available = self.memory_probe()
@@ -880,28 +901,33 @@ class LocalPipelineDriver(PipelineDriverPort):
                             diagnostics["memory_limited_sources"] += 1
                         log.info("source admission=serial source=%s estimate_bytes=%s memory_budget_bytes=%s",
                                  diagnostic_source(source), estimate, budget)
+                        drain_started = time.monotonic()
                         while pending:
-                            if not collect_first():
-                                return tuple(reports)
+                            if not collect():
+                                return ordered_reports()
+                        diagnostics["exclusive_drain_seconds"] += time.monotonic() - drain_started
                         if not accept(execute(source, exclusive=True)):
                             break
                         continue
                     limited = False
-                    while pending and (len(pending) >= workers or reserved + estimate > budget):
+                    while pending and (len(pending) >= workers or reserved + estimate > budget
+                                       or index - len(reports) >= 2 * workers):
                         limited = limited or reserved + estimate > budget
-                        if not collect_first():
-                            return tuple(reports)
+                        wait_started = time.monotonic()
+                        if not collect(ordered=index - len(reports) >= 2 * workers):
+                            return ordered_reports()
+                        diagnostics["admission_wait_seconds"] += time.monotonic() - wait_started
                     if limited:
                         diagnostics["memory_limited_sources"] += 1
-                    pending.append((executor.submit(execute, source), estimate))
+                    pending[executor.submit(execute, source)] = index, estimate
                     reserved += estimate
                     diagnostics["peak_pending_workers"] = max(diagnostics["peak_pending_workers"], len(pending))
                     diagnostics["peak_reserved_bytes"] = max(diagnostics["peak_reserved_bytes"], reserved)
                 while pending:
-                    if not collect_first():
+                    if not collect():
                         break
-                return tuple(reports)
+                return ordered_reports()
         finally:
-            for future, _ in pending:
+            for future in pending:
                 future.cancel()
             log.info("source admission summary=%s", diagnostics)

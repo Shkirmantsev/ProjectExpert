@@ -95,6 +95,9 @@ class TreeSitterJavaSubprocess(JavaParserPort):
                 if (info["parser_version"] != request.parser_version
                         or info.get("binding_version") not in self._binding_versions):
                     raise JavaParserVersionMismatch("unsupported Java parser or binding version")
+                # The bundled worker still validates the binding in every
+                # result. A file-specific crash does not invalidate this probe.
+                self._version_confirmed = self._bundled_worker
             output = self._run(
                 [],
                 request.timeout_seconds,
@@ -117,7 +120,6 @@ class TreeSitterJavaSubprocess(JavaParserPort):
                 row["kind"] = JavaEntityKind(row["kind"])
                 row["source_path"] = request.file_path
                 entities.append(JavaEntity(**row))
-            self._version_confirmed = self._bundled_worker
             return JavaParseResult(
                 tuple(entities),
                 result["parser_version"],
