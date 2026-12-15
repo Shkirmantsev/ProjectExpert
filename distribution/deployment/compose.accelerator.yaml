@@ -1,0 +1,115 @@
+# Managed llama.cpp sidecar for the pinned EmbeddingGemma 2 Q8_0 backbone and
+# its Q8_0 multimodal projector. Combine with compose.cpu.yaml, compose.vulkan.yaml
+# or compose.cuda.yaml, which supply the device (and the GPU fit budget).
+# The runtime flags below are an explicit argument vector: llama.cpp's
+# LLAMA_ARG_* environment names differ from the flag names and are silently
+# ignored when wrong, so they are never relied upon here.
+services:
+  production:
+    environment:
+      PI_EMBEDDING_MODEL: gemma
+      PI_LLAMA_ENDPOINT: http://embeddings:${PI_LLAMA_PORT:-8769}
+      PI_LLAMA_API_KEY_FILE: /models/llama-api-key
+      PI_LLAMA_AUTH: ${PI_SIDECAR_LLAMA_AUTH:-managed-token}
+      PI_LLAMA_DIRECT: "1"
+      PI_RUNTIME_CONTROL_URL: http://embeddings:8770
+    depends_on:
+      model-setup:
+        condition: service_completed_successfully
+      embeddings:
+        condition: service_healthy
+  model-setup:
+    image: ${PI_IMAGE:-ghcr.io/shkirmantsev/project-intelligence:production}
+    platform: linux/amd64
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os
+        host_ca_mode = os.environ.get("PI_HOST_CA_MODE", "auto")
+        if host_ca_mode not in ("auto", "off"):
+            raise SystemExit("PI_HOST_CA_MODE must be auto or off")
+        trust_requested = host_ca_mode != "off" and (
+            bool(os.environ.get("PI_EXTRA_CA_BUNDLE")) or
+            os.path.isfile("/run/projectexpert-host-trust/host-ca-bundle.pem")
+        )
+        if trust_requested:
+            try:
+                from pi_platform.deployment.trust import configure_container_trust
+            except ImportError:
+                raise SystemExit("Incompatible ProjectExpert image: requested CA trust requires an application image and deployment kit upgrade; check PI_IMAGE. TLS verification has not been weakened.") from None
+            configure_container_trust()
+        from pi_platform.cli.gguf_setup import main
+        main()
+    environment:
+      PI_HOST_CA_MODE: ${PI_HOST_CA_MODE:-auto}
+      PI_EXTRA_CA_BUNDLE: ${PI_EXTRA_CA_BUNDLE:-}
+      PI_ASSET_MANIFEST_SHA256: ${PI_ASSET_MANIFEST_SHA256:?Missing reviewed offline asset manifest SHA-256}
+      PI_ALLOW_REMOTE_ASSET_DOWNLOADS: "0"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    network_mode: none
+    depends_on:
+      asset-seed:
+        condition: service_completed_successfully
+    command: ["--cache", "/models", "--model", "gemma"]
+    volumes:
+      - model-cache:/models
+      - ./host-trust:/run/projectexpert-host-trust:ro
+    restart: "no"
+  embeddings:
+    entrypoint: ["/bin/sh", "/control/runtime-entrypoint.sh"]
+    environment:
+      PI_RUNTIME_BACKEND: vulkan
+      PI_LLAMA_AUTH: ${PI_SIDECAR_LLAMA_AUTH:-managed-token}
+    # The always-present CPU runtime. The Vulkan overlay keeps this image and
+    # adds the device passthrough; the CUDA overlay replaces it with the
+    # CUDA build. The CPU overlay disables GPU device use entirely.
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b11515@sha256:b7ac2b757dd43ab04fdc236b9e96a0020ba8566d0b8c33839add482e93c80f3b
+    platform: linux/amd64
+    volumes:
+      - model-cache:/models:ro
+      - ./runtime_supervisor.py:/control/runtime_supervisor.py:ro
+      - ./runtime-entrypoint.sh:/control/runtime-entrypoint.sh:ro
+    depends_on:
+      model-setup:
+        condition: service_completed_successfully
+    # No published host port: only the application network can reach the service.
+    # The multimodal projector always stays on the CPU (--no-mmproj-offload):
+    # it is ~555 MB of Q8 weights plus runtime buffers and does not fit a small
+    # UMA allocation safely. The backend overlay must be combined with this
+    # file so the runtime receives its --device flags.
+    command:
+      - --embeddings
+      - --model
+      - /models/embeddinggemma-2-Q8_0.gguf
+      - --mmproj
+      - /models/mmproj-embeddinggemma-2-Q8_0.gguf
+      - --alias
+      - project-intelligence-gemma2-q8-2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135-c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f
+      - --pooling
+      - mean
+      - --embd-normalize
+      - "2"
+      - --ctx-size
+      - "4096"
+      - --batch-size
+      - "4096"
+      - --ubatch-size
+      - "4096"
+      - --parallel
+      - "1"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "${PI_LLAMA_PORT:-8769}"
+      - --api-key-file
+      - /models/llama-api-key
+      - --no-mmproj-offload
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${PI_LLAMA_PORT:-8769}/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+      start_period: 30s
+    restart: unless-stopped

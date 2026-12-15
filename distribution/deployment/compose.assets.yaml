@@ -1,0 +1,3 @@
+# Compatibility overlay for earlier operator commands. Asset seeding is now
+# mandatory in compose.yaml for every supported backend and embedding mode.
+services: {}

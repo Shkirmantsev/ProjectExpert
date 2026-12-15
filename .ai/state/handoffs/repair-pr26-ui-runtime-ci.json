@@ -1,0 +1,51 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Hosted Windows/CodeQL require owner push; current container exposes no physical GPU. These are external acceptance limits, not claimed successes."
+  ],
+  "decisions": [
+    "Owner approved external live upgrade; completed with private rollback backups and preserved operator environment except approved image replacement; no push or merge"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Live8765 upgraded to5c6968dc; managed controller and parallel/batching enabled; Python3.12 compatibility fixed and committed dee6f78; health/search/browser verified"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "Owner pushes local commits and reviews fresh hosted checks; live upgrade complete",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-11-15T12:03:37+00:00",
+    "id": "repair-pr26-ui-runtime-ci",
+    "project": "ProjectExpert",
+    "updated_at": "2026-11-15T13:58:06+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Reproduce CI/security failures, add regression proof, styled UI runtime verification, clear deployment identity and GPU control behavior, full harness, local logical commits only"
+    ],
+    "goal": "Repair PR26 Windows and CodeQL failures, preserve styled knowledge UI and diagnose stale active-port runtime on current branch",
+    "openspec_change": "remediate-safe-knowledge-sync",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Final full harness PASS2051 tests/160 suites/20 skips; OpenSpec96/96; manifest1605 PASS; live reindex345 hits/0 misses/0 new vectors; retrieval0.064s; unavailableGPU safely rejected without changingCPU generation"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

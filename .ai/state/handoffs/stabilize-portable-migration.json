@@ -1,0 +1,48 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Finished first migration stabilization slice and documented pending native launch and warm-import work"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-05T18:29:47+00:00",
+    "id": "stabilize-portable-migration",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-05T18:37:56+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Prevent redundant publication scans, bound checkpoint scheduling and handle empty image sources"
+    ],
+    "goal": "Implement first reviewed migration stabilization fixes",
+    "openspec_change": "implement-git-portable-canonical-sync",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full python3 harness.py check passed, including HTTP/MCP and artifact manifest",
+      "Browser tests, Linux Go suite and Windows amd64 Go test build passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

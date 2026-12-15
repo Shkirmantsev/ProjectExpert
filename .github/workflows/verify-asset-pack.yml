@@ -1,0 +1,76 @@
+name: verify-asset-pack
+on:
+  push:
+    paths:
+      - 'distribution/deployment/**'
+      - 'distribution/assets/**'
+      - 'scripts/materialize_asset_pack.py'
+      - 'scripts/prepare_ci_assets.py'
+      - 'tests/test_ci_offline_assets.py'
+      - 'scripts/verify_offline_runtime.py'
+      - 'pi_platform/deployment/**'
+      - 'tests/windows_deployment_runtime.ps1'
+      - 'tests/windows_offline_assets.ps1'
+      - 'tests/windows_container_cuda.ps1'
+      - 'tests/windows_native_cuda.ps1'
+      - 'tests/windows_native_routing.ps1'
+      - 'tests/windows_index_recovery.ps1'
+      - 'tests/powershell_native_probe.ps1'
+      - 'scripts/test_windows_acceptance.ps1'
+      - 'scripts/test_deployment_launchers.ps1'
+      - '.github/workflows/verify-asset-pack.yml'
+  pull_request:
+    paths:
+      - 'distribution/deployment/**'
+      - 'distribution/assets/**'
+      - 'scripts/materialize_asset_pack.py'
+      - 'scripts/prepare_ci_assets.py'
+      - 'tests/test_ci_offline_assets.py'
+      - 'scripts/verify_offline_runtime.py'
+      - 'pi_platform/deployment/**'
+      - 'tests/windows_deployment_runtime.ps1'
+      - 'tests/windows_offline_assets.ps1'
+      - 'tests/windows_container_cuda.ps1'
+      - 'tests/windows_native_cuda.ps1'
+      - 'tests/windows_native_routing.ps1'
+      - 'tests/windows_index_recovery.ps1'
+      - 'tests/powershell_native_probe.ps1'
+      - 'scripts/test_windows_acceptance.ps1'
+      - 'scripts/test_deployment_launchers.ps1'
+      - '.github/workflows/verify-asset-pack.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-seeding-offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the pinned reviewed asset candidate for source verification
+        run: |
+          python scripts/prepare_ci_assets.py --candidate --env-output "$RUNNER_TEMP/asset-env"
+          cat "$RUNNER_TEMP/asset-env" >> "$GITHUB_ENV"
+      - name: Seed twice with networking denied
+        run: |
+          docker volume create candidate-assets
+          docker run --rm --network none -v candidate-assets:/models "$PI_ASSET_IMAGE" --manifest-sha256 "$PI_ASSET_MANIFEST_SHA256"
+          docker run --rm --network none -v candidate-assets:/models "$PI_ASSET_IMAGE" --manifest-sha256 "$PI_ASSET_MANIFEST_SHA256"
+      - name: Remove isolated candidate cache
+        if: always()
+        run: |
+          if docker volume inspect candidate-assets >/dev/null 2>&1; then
+            docker volume rm candidate-assets
+          fi
+  windows-launcher-contract:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Complete Windows PowerShell 5.1 software acceptance (fixtures)
+        shell: powershell
+        run: ./scripts/test_windows_acceptance.ps1
+      - name: Complete PowerShell 7 software acceptance (fixtures)
+        shell: pwsh
+        run: ./scripts/test_windows_acceptance.ps1

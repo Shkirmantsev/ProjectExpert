@@ -1,0 +1,82 @@
+# Optional text workers. Named services are started individually by the kit;
+# none is a dependency of production. All reuse the verified model volume.
+x-document-worker: &document-worker
+  profiles: [embedding-pool]
+  image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b11515@sha256:b7ac2b757dd43ab04fdc236b9e96a0020ba8566d0b8c33839add482e93c80f3b
+  platform: linux/amd64
+  entrypoint: ["/bin/sh", "/control/runtime-entrypoint.sh"]
+  volumes:
+    - model-cache:/models:ro
+    - ./runtime_supervisor.py:/control/runtime_supervisor.py:ro
+    - ./runtime-entrypoint.sh:/control/runtime-entrypoint.sh:ro
+  depends_on:
+    embedding-pool-setup:
+      condition: service_completed_successfully
+  command:
+    - --embeddings
+    - --model
+    - /models/embeddinggemma-2-Q8_0.gguf
+    - --alias
+    - project-intelligence-gemma2-q8-2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135-c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f
+    - --pooling
+    - mean
+    - --embd-normalize
+    - "2"
+    - --ctx-size
+    - "4096"
+    - --batch-size
+    - "4096"
+    - --ubatch-size
+    - "4096"
+    - --parallel
+    - "1"
+    - --threads
+    - "${PI_EMBED_POOL_THREADS:-2}"
+    - --threads-batch
+    - "${PI_EMBED_POOL_THREADS:-2}"
+    - --host
+    - 0.0.0.0
+    - --port
+    - "${PI_LLAMA_PORT:-8769}"
+    - --api-key-file
+    - /models/llama-api-key
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${PI_LLAMA_PORT:-8769}/health"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+  restart: on-failure:3
+
+services:
+  production:
+    environment:
+      PI_EMBED_POOL_PLAN: ${PI_EMBED_POOL_PLAN:-}
+      PI_EMBED_POOL_CPU: ${PI_EMBED_POOL_CPU:-}
+      PI_EMBED_POOL_CUDA: ${PI_EMBED_POOL_CUDA:-}
+      PI_EMBED_POOL_VULKAN: ${PI_EMBED_POOL_VULKAN:-}
+      PI_EMBED_POOL_VULKAN_MAIN_KEY: ${PI_EMBED_POOL_VULKAN_MAIN_KEY:-0}
+      PI_EMBED_POOL_PRIMARY_FIT: ${PI_FIT_TARGET:-192}
+  embedding-pool-setup:
+    profiles: [embedding-pool]
+    extends:
+      file: compose.accelerator.yaml
+      service: model-setup
+  embedding-cpu:
+    <<: *document-worker
+    environment:
+      PI_RUNTIME_FIXED_WORKER: "1"
+      PI_RUNTIME_INITIAL_DEVICE: none
+  embedding-cuda:
+    <<: *document-worker
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11515@sha256:ccfd96bb2aba4ef77e3df656d713ce85bf3c6a886d7974243127c5ad66ca6d2a
+    gpus: all
+    environment:
+      PI_RUNTIME_FIXED_WORKER: "1"
+      PI_RUNTIME_INITIAL_DEVICE: ${PI_EMBED_POOL_CUDA_DEVICE:-none}
+  embedding-vulkan:
+    <<: *document-worker
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      PI_RUNTIME_FIXED_WORKER: "1"
+      PI_RUNTIME_INITIAL_DEVICE: ${PI_EMBED_POOL_VULKAN_DEVICE:-none}

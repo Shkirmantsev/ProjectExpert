@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Project Intelligence</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div>
+      <h1>Project Intelligence</h1>
+      <p id="deployment-status" class="hint" role="status">Connecting to the application…</p>
+      <a id="preview-live-link" href="http://127.0.0.1:8765/" hidden>Open the local service on port 8765</a>
+    </div>
+    <nav aria-label="Workspace">
+      <a href="#search">Search</a>
+      <a href="#index">Local index</a>
+      <a id="admin-nav" href="#settings" hidden>Settings</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="panel" id="api-access-panel" hidden>
+      <h2>Administrator access</h2>
+      <form id="api-access-form">
+        <label for="access-token">Administrator token</label>
+        <div class="controls">
+          <input id="access-token" type="password" autocomplete="off" aria-describedby="access-token-help" />
+          <button type="submit">Unlock settings</button>
+        </div>
+      </form>
+      <p id="access-token-help" class="hint" role="status">Checking access requirements…</p>
+    </section>
+
+    <section class="panel search-panel" id="search">
+      <h2>Search your project</h2>
+      <form id="query-form">
+        <label for="query-text">Question, keyword or code identifier</label>
+        <div class="controls">
+          <input id="query-text" type="text" placeholder="How are refunds processed?" autocomplete="off" required />
+          <button type="submit">Search</button>
+          <button id="generate-answer-button" type="button" class="secondary" hidden>Generate an answer</button>
+        </div>
+      </form>
+      <p class="hint">Find relevant project excerpts.</p>
+      <pre id="query-result" class="output" aria-live="polite"></pre>
+      <pre id="generated-answer-result" class="output" aria-live="polite"></pre>
+
+      <details>
+        <summary>Browse the Wiki, sources and graph</summary>
+        <div class="tool-grid">
+          <form id="wiki-form">
+            <label for="wiki-query">Curated Wiki pages</label>
+            <div class="controls"><input id="wiki-query" type="text" placeholder="Page title or topic" required />
+            <button type="submit" class="secondary">Find pages</button></div>
+            <pre id="wiki-result" class="output"></pre>
+          </form>
+          <div>
+            <button id="sources-button" type="button" class="secondary">List indexed sources</button>
+            <pre id="sources-result" class="output"></pre>
+          </div>
+          <form id="graph-form">
+            <label for="graph-entity">Graph entity ID</label>
+            <div class="controls"><input id="graph-entity" type="text" placeholder="ID from a source or result" required />
+            <button type="submit" class="secondary">Show connections</button></div>
+            <pre id="graph-result" class="output"></pre>
+          </form>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel" id="index">
+      <h2>Local index</h2>
+      <div class="index-status" role="status">
+        <p id="bootstrap-status">Checking the local index…</p>
+        <p id="active-mode" class="mode-badge">Checking the embedding runtime…</p>
+      </div>
+      <div id="index-admin-actions" hidden>
+        <div class="controls">
+          <button id="admin-reindex-button" type="button">Update local index</button>
+          <p class="hint">File changes are detected automatically. Use this to refresh now or retry skipped files.</p>
+        </div>
+        <div id="embedding-retry-status" role="status" hidden></div>
+        <div id="knowledge-sync-result" class="operation-result" role="status" aria-live="polite"></div>
+        <button id="knowledge-publish-button" type="button" hidden>Write reviewed Git files</button>
+        <details>
+          <summary>Share knowledge via Git</summary>
+          <p class="hint">A compatible Git snapshot is reused automatically at startup and when you update the local index.</p>
+          <div class="tool-grid">
+            <div>
+              <button id="knowledge-restore-button" type="button" class="secondary">Restore saved index</button>
+              <p class="hint">Only restores a complete compatible Git snapshot. Use Update local index if files or embeddings are missing.</p>
+            </div>
+            <div>
+              <button id="knowledge-export-button" type="button" class="secondary">Preview Git export</button>
+              <p class="hint">Review the files before writing them. Commit and push separately when ready.</p>
+            </div>
+          </div>
+          <details>
+            <summary>Sharing preferences</summary>
+            <fieldset id="knowledge-settings">
+              <legend>Safe Git export</legend>
+              <label><input id="knowledge-share" type="checkbox"> Enable export</label>
+              <label><input id="knowledge-auto" type="checkbox"> Export after index updates (approval expires after 24 hours by default)</label>
+              <label><input id="knowledge-vectors" type="checkbox"> Include embeddings for faster restores (uses more Git storage)</label>
+              <button id="knowledge-save" type="button" class="secondary">Save preferences</button>
+            </fieldset>
+            <p class="hint">The same export checks apply to all discovered files. Confidential material stays available through local search and MCP. Generated files are capped at 8 MiB by default.</p>
+          </details>
+        </details>
+      </div>
+      <details>
+        <summary>Diagnostics and project version</summary>
+        <p class="hint">For a private list of failed files, run <code>make -C .project-intelligence-deploy platform-index-failures</code> from your project.</p>
+        <div class="tool-grid">
+          <div><button id="indexing-button" type="button" class="secondary">Show index details</button><pre id="indexing-result" class="output"></pre></div>
+          <div><button id="version-button" type="button" class="secondary">Show Git version</button><pre id="version-result" class="output"></pre></div>
+          <div><button id="knowledge-button" type="button" class="secondary">Check knowledge freshness</button><pre id="knowledge-result" class="output"></pre></div>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel" id="settings" hidden>
+      <h2>Settings</h2>
+      <p id="local-access-notice" class="hint" hidden>Administrator access is active. No API token is configured.</p>
+      <details id="wizard-panel">
+        <summary>Embedding device and PDF processing</summary>
+        <p id="active-mode-detail" class="hint"></p>
+        <p id="runtime-help" class="hint">Loading runtime controls…</p>
+        <form id="wizard-form">
+          <label id="embedding-model-field">Embedding model
+            <select id="embedding-model-select"><option value="gemma">EmbeddingGemma 2 (Q8_0)</option></select>
+          </label>
+          <label>Embedding device
+            <select id="embedding-device-select" aria-describedby="runtime-help" disabled></select>
+          </label>
+          <label class="choice"><input id="docling-enabled-checkbox" type="checkbox" checked /> Include PDFs in the index</label>
+          <p class="hint">Uses Docling to extract text and structure from discovered PDFs.</p>
+          <button id="wizard-submit-button" type="submit">Apply and update index</button>
+        </form>
+        <pre id="wizard-result" class="output" aria-live="polite"></pre>
+      </details>
+
+      <details id="source-encoding-panel">
+        <summary>Text encoding overrides</summary>
+        <p class="hint">ProjectExpert automatically tries Windows-1251 and Windows-1252 for text that fails UTF-8 decoding. For plain-text and Java files that still need correction, choose the original encoding for a project-relative pattern, preview, then save and update the index.</p>
+        <div id="source-encoding-rules"></div>
+        <div class="controls">
+          <button id="source-encoding-add" type="button" class="secondary" disabled>Add rule</button>
+          <button id="source-encoding-preview" type="button" class="secondary" disabled>Preview decoding</button>
+          <button id="source-encoding-save" type="button" disabled>Save rules</button>
+        </div>
+        <pre id="source-encoding-result" class="output" role="status" aria-live="polite"></pre>
+      </details>
+
+      <details>
+        <summary>Generated answers (optional)</summary>
+        <p class="hint">Connect a chat model to answer questions using retrieved excerpts. Search and indexing work independently.</p>
+        <form id="chat-form">
+          <label class="choice"><input id="chat-enabled" type="checkbox" /> Enable generated answers</label>
+          <label>Provider API
+            <select id="chat-provider" aria-describedby="chat-help">
+              <option value="openai">OpenAI-compatible (including LM Studio)</option>
+              <option value="anthropic">Anthropic Messages API</option>
+            </select>
+          </label>
+          <label>Endpoint URL
+            <input id="chat-base-url" type="url" placeholder="http://host.docker.internal:1234/v1" autocomplete="off" aria-describedby="chat-help" />
+          </label>
+          <label>Model identifier
+            <input id="chat-model" type="text" placeholder="Exact ID shown by the provider" autocomplete="off" />
+          </label>
+          <p id="chat-help" class="hint"></p>
+          <label>Provider API key (if required)
+            <input id="chat-key" type="password" placeholder="Leave blank to keep the saved key" autocomplete="off" />
+          </label>
+          <label class="choice"><input id="chat-clear-key" type="checkbox" /> Remove the saved provider key</label>
+          <label class="choice"><input id="chat-share-context" type="checkbox" /> Allow this endpoint to receive project excerpts</label>
+          <div class="controls">
+            <button id="chat-save" type="submit">Save chat settings</button>
+            <button id="chat-test" type="button" class="secondary">Test saved connection</button>
+          </div>
+        </form>
+        <pre id="chat-status" class="output" aria-live="polite"></pre>
+      </details>
+
+      <details>
+        <summary>Operator workflows</summary>
+        <p class="hint">Canonical writes use a signed approval from the administrator's workflow. Run coding-agent tasks in your connected MCP client.</p>
+        <form id="materialize-form" hidden>
+          <label>Signed approval <input id="approval-token" type="password" autocomplete="off" /></label>
+          <button type="submit">Apply approved changes</button>
+        </form>
+        <pre id="materialize-result" class="output"></pre>
+        <form id="delegation-form" hidden>
+          <label>Task <input id="delegation-task" type="text" /></label>
+          <label>Optional destination <input id="delegation-target" type="text" /></label>
+          <button type="submit">Delegate</button>
+        </form>
+        <pre id="delegation-result" class="output"></pre>
+      </details>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

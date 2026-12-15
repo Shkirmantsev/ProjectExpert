@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Retain v1 restore and transmit a bounded v2 block manifest with only missing content"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Incremental v2 managed backup and sparse portable v2 Git staging implemented"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-06T18:39:25+00:00",
+    "id": "migration-incremental-storage",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-06T18:57:03+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Keep v1 restore and portable v2 format; verify delta writes and corruption recovery"
+    ],
+    "goal": "Avoid full host backup and Git staging writes for unchanged content",
+    "openspec_change": "repair-production-ingestion",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full Linux harness passed including live Docker Compose topology, and incremental-storage regression tests passed; physical Windows/WSL acceptance is tracked in OpenSpec"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

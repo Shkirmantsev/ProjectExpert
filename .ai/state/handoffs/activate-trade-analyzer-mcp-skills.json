@@ -1,0 +1,52 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Target image references changed only in .project-intelligence-deploy/deployment.env, compose.yaml and compose.accelerator.yaml; rollback copies stored privately in /tmp/pi-trade-skills-activation; no source code or project Wiki edits"
+  ],
+  "decisions": [
+    "Activate previously container-tested local image by immutable image ID, updating production and model-setup defaults consistently; recreate production only using existing CPU topology"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Trade-analyzer production replaced with verified Skills image sha256:7735bb830a7a6635acccfc45ef3a587030446f01cee4322467c62262c178eeb3; three deployment image pins updated; all activation acceptance checks pass"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "Activation complete; reconnect any already-open agent session if it retains cached MCP capabilities",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-11-08T19:29:50+00:00",
+    "id": "activate-trade-analyzer-mcp-skills",
+    "project": "ProjectExpert",
+    "updated_at": "2026-11-08T19:33:54+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Current target MCP advertises extension and serves verified skill resources; readiness and retrieval recover; saved chat settings, Wiki bytes, owner identity and client binding preserved"
+    ],
+    "goal": "Activate verified Skills over MCP image in trade-analyzer while preserving saved settings, Wiki, cache and MCP binding",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "PASS: readiness true; deterministic retrieval returns evidence; existing 3393-entry index reused; extension, skills/list, skills/get and six resource digests verified; 27 tools available; OpenCode connected",
+      "PASS: nine Wiki pages, saved LLM settings, OpenCode binding and Git changes preserved; sidecars unchanged; UID/GID 1000; zero root-owned cache entries; Open WebUI HTTP 200; Compose config valid"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

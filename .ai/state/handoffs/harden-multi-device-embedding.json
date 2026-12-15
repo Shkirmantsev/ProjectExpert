@@ -1,0 +1,56 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "distribution/deployment/README.md"
+  ],
+  "decisions": [
+    "Retain the previous plan workers during rollback and validate optional route model aliases live",
+    "Existing OpenSpec requirements cover optional-route failure; deployment guide and Wiki explain the lifecycle",
+    "Physical Windows CUDA and Intel Vulkan throughput remains unverified on this CPU-only host"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Reproduced and fixed Windows rollback, Linux pool lifecycle, endpoint admission and live adaptive scheduling",
+      "Added regression coverage and updated deployment documentation and the inference Wiki",
+      "Completed the full Linux suite and prepared the verified source changes for the local commit"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-09T23:27:41+00:00",
+    "id": "harden-multi-device-embedding",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-10T20:36:54+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Rollback reconciles optional workers; Linux marker reflects deployed pool; selected workers fail over safely; scheduler remains adaptive and ordered; focused and harness checks recorded"
+    ],
+    "goal": "Resolve verified managed embedding review findings",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "46 focused tests ran (45 passed, 1 live llama.cpp test skipped); PowerShell 7 launcher fixtures PASS; 136.1-second modeled benchmark compared all seven configurations and selected CPU+CUDA+Vulkan",
+      "Full Linux harness check passed with loopback and Docker; UI Node test, isolated Compose dry run and artifact manifest passed"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

@@ -1,0 +1,68 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Follow-up to implementation review"
+  ],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Updated launcher and CI fixtures, ownership, rollback and running-consumer recovery. Fixed fatal parse accounting, restore interruption, endpoint classification and mixed-device routing. Updated design and verification record.",
+      "Imported six Windows recovery commits into the original branch and committed the remaining OpenSpec incident evidence separately."
+    ],
+    "todo": [
+      "Run Windows CI fixtures and matched kit V0\u2013V11 acceptance before adoption"
+    ]
+  },
+  "resume": {
+    "next_action": "Run the Windows gates and compare completed_text_inputs and throughput on the work PC.",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "continue",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-14T23:01:41+00:00",
+    "id": "address-windows-review",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-14T23:30:05+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Exercise regressions and update CI and acceptance evidence"
+    ],
+    "goal": "Correct reviewed Windows launcher, cancellation and dispatch regressions",
+    "openspec_change": "fix-windows-index-recovery",
+    "status": "reviewing"
+  },
+  "verification": {
+    "passed": [
+      "141 focused tests passed. Wiki and all 100 OpenSpec items passed. JS syntax and workflow YAML checks passed.",
+      "The clean-install and production reliability rerun passed with 19 tests run and one skip. Validated ten handoff JSON files and their session identities."
+    ],
+    "pending": [
+      "Full harness stopped at a sandbox-denied loopback socket. The affected module passed with socket access. Windows CI fixtures and matched kit acceptance remain pending."
+    ]
+  },
+  "working_set": [
+    {
+      "path": "distribution/deployment/compose.ps1",
+      "sha256": "4416c25cc09b165fcfdecceed6d527a87f8ca1bab27852ec733d42588c6c0200"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/verification.md",
+      "sha256": "22382e3ae63bf951d0168e9338fca1d21f9023a821f40ddc38cd569f5e90fb1d"
+    },
+    {
+      "path": "tests/windows_index_recovery.ps1",
+      "sha256": "d9c505c359c752dfaae54f680f68d7fa5bd06fb31072d66d1b740e2bb5102403"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Physical Windows and Linux CUDA plus Vulkan plus CPU acceptance is required for future production integration"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Reconciled the hardware documentation and recorded the remaining multi-device production work"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-09T21:26:17+00:00",
+    "id": "verify-simultaneous-embedding-devices",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-09T21:36:58+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Verify deployed selection and dispatch behavior, align documentation, report remaining feature gaps"
+    ],
+    "goal": "Reconcile deployment documentation with simultaneous CPU, discrete GPU and iGPU support",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full Linux harness check passed with loopback and Docker access; current OpenSpec validated all 99 items",
+      "59 focused tests passed, including runtime policy, managed calibration, parallel dispatcher and UI device labels",
+      "Three synthetic endpoints overlapped and returned ordered vectors; fresh kit includes both updated hardware guides"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

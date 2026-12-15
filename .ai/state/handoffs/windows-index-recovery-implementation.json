@@ -1,0 +1,70 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "No pwsh or Windows host in current environment; no product fixes verified yet"
+  ],
+  "decisions": [
+    "Use synthetic Windows runner coverage and leave physical acceptance to work PC"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Completed activation reconciliation and compensation, bounded native media and PDF experiments, parser reordering, Java isolation regression, and Windows CI wiring"
+    ],
+    "todo": [
+      "Run hosted Windows PowerShell fixtures and work-PC V0\u2013V11, verify upgrade and rollback and adopt verified requirements"
+    ]
+  },
+  "resume": {
+    "next_action": "Run the Windows runner and work-PC release sequence in fix-windows-index-recovery/verification.md",
+    "prerequisites": [
+      "Windows test host with PowerShell 5.1 and 7 plus Docker, and an environment allowing loopback"
+    ]
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "continue",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-14T20:59:59+00:00",
+    "id": "windows-index-recovery-implementation",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-14T21:33:17+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Implement test-backed slices and preserve existing data, ownership and accepted contracts; document physical Windows checks not run"
+    ],
+    "goal": "Implement and verify fix-windows-index-recovery for Windows indexing incidents 20\u201328",
+    "openspec_change": "fix-windows-index-recovery",
+    "status": "reviewing"
+  },
+  "verification": {
+    "passed": [
+      "97 focused tests passed with five skips, plus all 52 profile and portable-sync compatibility tests; strict OpenSpec 100 passed; Wiki, JavaScript and whitespace checks passed"
+    ],
+    "pending": [
+      "Windows runner and work-PC physical acceptance; full harness HTTP socket creation denied locally"
+    ]
+  },
+  "working_set": [
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/architecture-decision.md",
+      "sha256": "a79e3d88de5da651f3189d00a268ccbcbd5ff73a12b9793f219699e8f50ff94a"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/tasks.md",
+      "sha256": "a4ab441551cd52249cb420e56a5ab69300befe0d69c0a11e472683cf20e7a7f0"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/verification.md",
+      "sha256": "a1327c7a13da33cd4961a7bd3de3b3f926f6060053cd7a573c657b9d35261241"
+    }
+  ]
+}

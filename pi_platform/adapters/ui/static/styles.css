@@ -1,0 +1,140 @@
+/* The workspace follows the browser's light or dark appearance. */
+:root {
+  color-scheme: light dark;
+  --canvas: #f3f6f2;
+  --panel: #fffefa;
+  --surface: #edf4ef;
+  --text: #172e2a;
+  --muted: #495f57;
+  --border: #c6d4cc;
+  --primary: #156554;
+  --on-primary: #ffffff;
+  --focus: #1b7f6b;
+  --notice: #69470a;
+  --notice-bg: #fff3d6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #101e20;
+    --panel: #182a2b;
+    --surface: #213936;
+    --text: #eff7ee;
+    --muted: #bfd2c9;
+    --border: #455e57;
+    --primary: #95dac0;
+    --on-primary: #102f28;
+    --focus: #a0e2ca;
+    --notice: #ffdf9d;
+    --notice-bg: #3b3220;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  padding: 0 clamp(.85rem, 4vw, 2rem) 3rem;
+  background: var(--canvas);
+  color: var(--text);
+  font: 16px/1.55 system-ui, "Segoe UI", sans-serif;
+}
+.site-header, main { max-width: 65rem; margin: auto; }
+.site-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1.6rem 0;
+}
+nav { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; }
+a { color: var(--primary); text-underline-offset: .25em; }
+nav a { padding: .35rem 0; font-weight: 650; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.4rem, 3vw, 1.85rem); }
+h2 { font-size: 1.18rem; margin-bottom: .8rem; }
+.panel {
+  margin-bottom: 1rem;
+  padding: clamp(1rem, 3vw, 1.65rem);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--panel);
+  scroll-margin-top: 1rem;
+}
+.search-panel { border-top: .28rem solid var(--primary); }
+.hint { margin-top: .4rem; color: var(--muted); font-size: .9rem; }
+form { display: grid; min-width: 0; gap: .5rem; }
+label, legend, summary { font-weight: 600; }
+label > :is(input[type="text"], input[type="url"], input[type="password"], select) {
+  display: block;
+  width: min(100%, 34rem);
+  margin-top: .25rem;
+}
+input, select, button { font: inherit; }
+input[type="checkbox"] { accent-color: var(--primary); }
+input:not([type="checkbox"]), select {
+  touch-action: manipulation;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  padding: .55rem .7rem;
+  color: var(--text);
+  background: var(--panel);
+}
+button {
+  justify-self: start;
+  padding: .55rem .9rem;
+  border: 1px solid var(--primary);
+  border-radius: .5rem;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 650;
+  cursor: pointer;
+}
+button.secondary, .source-review-fields button { background: var(--panel); color: var(--primary); }
+button:hover:not(:disabled) { box-shadow: inset 0 0 0 1px currentColor; }
+:is(button, input, select):disabled { opacity: .65; cursor: not-allowed; }
+[data-file-preview] :is(button, input, select):disabled { cursor: default; }
+[data-file-preview] #deployment-status { color: var(--notice); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem .9rem; }
+.controls input { flex: 1 1 12rem; }
+.controls .hint { margin: 0; }
+.tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: .75rem 0; }
+details { border-top: 1px solid var(--border); margin-top: .85rem; padding-top: .7rem; }
+summary { cursor: pointer; padding: .25rem 0; }
+details > form, details > fieldset, details > .controls { margin-top: .7rem; }
+fieldset { display: grid; gap: .65rem; border: 1px solid var(--border); border-radius: .5rem; min-width: 0; }
+.index-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .55rem 1rem;
+  padding: .75rem;
+  margin-bottom: .9rem;
+  background: var(--surface);
+  border-radius: .55rem;
+}
+.index-status:has([data-attention="true"]) { background: var(--notice-bg); color: var(--notice); }
+.mode-badge { font-size: .85rem; font-weight: 650; }
+.output, .operation-result {
+  margin: .7rem 0 0;
+  padding: .75rem;
+  border-radius: .55rem;
+  background: var(--surface);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.output { max-height: 28rem; overflow: auto; }
+.output:empty, .operation-result:empty { display: none; }
+#knowledge-publish-button { margin-top: .65rem; }
+.source-review-fields { display: flex; flex-wrap: wrap; gap: .5rem; margin: .65rem 0; }
+.source-review-fields input { flex: 1 1 14rem; }
+
+@media (max-width: 38rem) {
+  .tool-grid { grid-template-columns: 1fr; }
+}

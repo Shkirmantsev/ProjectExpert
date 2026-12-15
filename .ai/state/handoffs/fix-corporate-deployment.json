@@ -1,0 +1,54 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Enabled the existing skipped-source policy by default for deployment Make commands"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "Verify the matched application image and kit on the corporate Windows host",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "continue",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-11-21T17:35:02+00:00",
+    "id": "fix-corporate-deployment",
+    "project": "ProjectExpert",
+    "updated_at": "2026-11-22T11:47:07+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Portable verified runtime startup, source failure recovery, and focused plus harness checks"
+    ],
+    "goal": "Repair corporate deployment and source recovery from the zero-workaround incident",
+    "openspec_change": "fix-corporate-deployment",
+    "status": "executing"
+  },
+  "verification": {
+    "passed": [
+      "23 focused deployment and partial-index tests passed with one Windows-only skip; OpenSpec 99/99, Wiki and artifact manifest passed"
+    ],
+    "pending": [
+      "Windows CI after push, physical corporate Windows CUDA/Vulkan and long-path acceptance"
+    ]
+  },
+  "working_set": [
+    {
+      "path": "distribution/deployment/Makefile",
+      "sha256": "53531e0dde2f6d3680e57126aecf9e57b3528d16fbf005091bfa96e5daa4d795"
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+diff --git a/gateway/platforms/api_server.py b/gateway/platforms/api_server.py
+index bbb97ea072..dc6c8d740c 100644
+--- a/gateway/platforms/api_server.py
++++ b/gateway/platforms/api_server.py
+@@ -67,7 +67,9 @@ _BROWSER_CONTROL_PROTOCOL_VERSION = 1
+ # /v1/capabilities static feature flags (order is part of the JSON shape).
+ _STATIC_FEATURE_FLAGS = {
+     "run_status": True, "run_events_sse": True, "run_stop": True, "run_steer": True,
+-    "run_approval_response": True, "tool_progress_events": True, "approval_events": True,
++    "run_approval_response": True,
++    "resolver_scoped_run_approvals": True,
++    "tool_progress_events": True, "approval_events": True,
+     "session_resources": True, "model_options": True, "session_chat": True,
+     "session_chat_streaming": True, "session_fork": True, "session_model_lock": True,
+     "reasoning_streaming": True,
+diff --git a/gateway/platforms/api_server_runs.py b/gateway/platforms/api_server_runs.py
+index 8b662cacbd..28fb5036ff 100644
+--- a/gateway/platforms/api_server_runs.py
++++ b/gateway/platforms/api_server_runs.py
+@@ -1199,13 +1199,27 @@ async def _handle_run_approval(self, request: "web.Request", *, _api_server) ->
+          f"Run has no active approval session: {run_id}", "approval_not_active", 409)):
+         if failed:
+             return _json_error(_openai_error, message, code=code, status=status)
++    resolver_token = None
+     try:
++        # This is the ONLY route that owns an authenticated /v1/runs/{run_id}/approval
++        # resolver. Bind the capability so _is_unattended_platform_approval_context()
++        # does not classify this exact transport as unattended.
++        from tools.approval_context import (
++            reset_approval_resolver_capable,
++            set_approval_resolver_capable,
++        )
++        resolver_token = set_approval_resolver_capable()
+         from tools.approval import resolve_gateway_approval
+         resolved = resolve_gateway_approval(
+             approval_session_key, choice, resolve_all=resolve_all, request_id=request_id or None)
+     except Exception as exc:
+         logger.exception("[api_server] approval resolution failed for run %s", run_id)
+         return _json_error(_openai_error, str(exc), status=500)
++    finally:
++        if resolver_token is not None:
++            from tools.approval_context import reset_approval_resolver_capable
++            with suppress(Exception):
++                reset_approval_resolver_capable(resolver_token)
+     if resolved <= 0:
+         return _json_error(
+             _openai_error, f"Run has no pending approval: {run_id}", code="approval_not_pending", status=409)
+diff --git a/tools/approval_context.py b/tools/approval_context.py
+index c206fa124e..efe7a67951 100644
+--- a/tools/approval_context.py
++++ b/tools/approval_context.py
+@@ -34,6 +34,15 @@ _approval_session_id: contextvars.ContextVar[str] = _ctx("approval_session_id")
+ # (GHSA-96vc-wcxf-jjff). None = unset → env fallback.
+ _hermes_interactive_ctx: contextvars.ContextVar[str | None] = _ctx("hermes_interactive", None)
+ 
++# The exact transport that owns an authenticated /v1/runs/{run_id}/approval resolver.
++# /v1/runs is in _UNATTENDED_APPROVAL_PLATFORMS by design, so without this toggle every
++# run that ever produced an approval pair would block for the full approval timeout,
++# even when the authenticated resolver is reachable and willing to answer.
++_approval_resolver_capable: contextvars.ContextVar[bool] = contextvars.ContextVar(
++    "approval_resolver_capable",
++    default=False,
++)
++
+ 
+ def set_hermes_interactive_context(interactive: bool) -> contextvars.Token:
+     """Bind interactive mode for the current context instead of mutating os.environ."""
+@@ -45,6 +54,21 @@ def reset_hermes_interactive_context(token: contextvars.Token) -> None:
+     _hermes_interactive_ctx.reset(token)
+ 
+ 
++def set_approval_resolver_capable(capable: bool = True) -> contextvars.Token[bool]:
++    """Bind whether this exact transport owns an authenticated /v1/runs/{run_id}/approval resolver.
++
++    Only the resolution route (POST /v1/runs/{run_id}/approval) marks its context as
++    resolver-capable; every other API route that may emit approval notifications
++    remains unattended by design.
++    """
++    return _approval_resolver_capable.set(bool(capable))
++
++
++def reset_approval_resolver_capable(token: contextvars.Token[bool]) -> None:
++    """Restore the prior resolver-capability context (exact-token safe)."""
++    _approval_resolver_capable.reset(token)
++
++
+ def _is_interactive_cli() -> bool:
+     """True for an interactive CLI/ACP session (contextvar first, env fallback)."""
+     ctx_val = _hermes_interactive_ctx.get()
+@@ -142,8 +166,15 @@ def _is_unattended_platform_approval_context() -> bool:
+     do, but there is no human who can resolve a pending approval. Treating them as gateway approval contexts
+     blocks the session for the full approval timeout (60-300s) and then fails closed anyway — the deadlock
+     in #37284/#87509.
++
++    The api_server exemption is deliberately narrow: ONLY the resolution path
++    (``POST /v1/runs/{run_id}/approval``) calls :func:`set_approval_resolver_capable`, so
++    every other API surface remains unattended and falls through to the unattended policy.
+     """
+-    return _get_session_platform() in _UNATTENDED_APPROVAL_PLATFORMS
++    platform = _get_session_platform()
++    if platform == "api_server" and _approval_resolver_capable.get():
++        return False
++    return platform in _UNATTENDED_APPROVAL_PLATFORMS
+ 
+ 
+ def _is_single_query_approval_context() -> bool:
