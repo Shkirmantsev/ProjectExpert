@@ -1467,14 +1467,22 @@ def _cmd_package_plugins(args: argparse.Namespace) -> int:
             "error": f"canonical skill not found under {skills_root!r}",
         }), file=sys.stderr)
         return 2
-    skill_md = skills_root / "project-intelligence" / "SKILL.md"
-    skill_sha = hashlib.sha256(skill_md.read_bytes()).hexdigest()
+    from ..mcp.server import DEFAULT_SERVER_IDENTITY
+    from ..mcp.skill_plane import SkillDistributionPlane
+
+    catalog = SkillDistributionPlane(skills_root=skills_root)
+    primary_uri = "skill://project-intelligence/SKILL.md"
+    entry = catalog.get_skill(primary_uri)
+    frontmatter = entry["frontmatter"]
+    skill_digest = next(resource["digest"] for resource in entry["resources"]
+                        if resource["uri"] == primary_uri)
     release = ReleaseInputSet(
-        skill_version="1.0.0",
-        skill_sha256=skill_sha,
-        mcp_api_range=">=1.3.0 <2.0.0",
-        license="Apache-2.0",
-        server_version="0.8.0",
+        skill_version=frontmatter["metadata"]["version"],
+        skill_sha256=skill_digest.removeprefix("sha256:"),
+        mcp_api_range=frontmatter["metadata"]["mcp-api"],
+        license=frontmatter["license"],
+        server_version=DEFAULT_SERVER_IDENTITY["serverVersion"],
+        server_license=DEFAULT_SERVER_IDENTITY["license"],
         mcp_endpoint="http://127.0.0.1:8765/mcp",
         okf_profile_versions=("0.2",),
         source_repository="https://github.com/Shkirmantsev/ProjectExpert",

@@ -322,3 +322,12 @@ embedding model is downloaded into your local Hugging Face cache; set
 - [Architecture](docs/ARCHITECTURE.md): the components, question flow, and data lifecycle.
 - [Source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md): source failures and readiness.
 - [Documentation map](docs/README.md): all project documentation and contributor guides.
+
+## Authorship and licenses
+
+ProjectExpert was created by Dimitri Schkirmanzew. Project source is covered by
+the [MIT License](LICENSE). The published MCP skill packages declare
+Apache-2.0 and each ships with its license and attribution. See [NOTICE](NOTICE)
+and [third-party licenses](docs/THIRD_PARTY_LICENSES.md) for the applicable
+notices. See the [MCP guide](docs/USER_GUIDE.md#mcp-for-coding-assistants) to
+discover the Wiki, research, and skill improvement workflows.

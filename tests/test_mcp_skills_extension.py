@@ -120,6 +120,45 @@ class SkillsExtensionTests(unittest.TestCase):
         (self.skill / 'SKILL.md').write_bytes(b'changed')
         self.assertEqual(self.plane.read_resource(URI), self.markdown)
         self.assertEqual(self.rpc('skills/get', uri=URI)['result']['skill'], entry)
+        legacy = 'project-intelligence://skills/project-intelligence/1.4.0/SKILL.md'
+        self.assertEqual(self.plane.read_resource(legacy), self.markdown)
+        index = json.loads(self.plane.read_resource('project-intelligence://skills/index'))
+        self.assertEqual(index['skills'][0]['sha256'], hashlib.sha256(self.markdown).hexdigest())
+
+    def test_product_workflows_are_discoverable_and_readable_over_mcp(self):
+        plane = SkillDistributionPlane(skills_root=ROOT / 'distribution/skills')
+
+        def rpc(method, **params):
+            return self.server.handle_jsonrpc(
+                {'id': 1, 'method': method, 'params': params}, skill_plane=plane,
+            )['result']
+
+        skills = {item['uri']: item for item in rpc('skills/list')['skills']}
+        resources = {item['uri'] for item in rpc('resources/list')['resources']}
+        workflows = {
+            'project-intelligence-wiki': 'references/REMOVAL.md',
+            'project-intelligence-research': 'assets/NOTICE.txt',
+            'project-intelligence-skill-improvement': 'assets/NOTICE.txt',
+        }
+        entrypoint = rpc('resources/read', uri=URI)['contents'][0]['text']
+        for name, reference in workflows.items():
+            uri = f'skill://{name}/SKILL.md'
+            entry = rpc('skills/get', uri=uri)['skill']
+            self.assertEqual(entry, skills[uri])
+            self.assertIn(uri, entrypoint)
+            self.assertIn(uri, resources)
+            self.assertEqual(entry['frontmatter']['metadata']['author'], 'Dimitri Schkirmanzew')
+            self.assertEqual(entry['frontmatter']['license'], 'Apache-2.0')
+            for path in ('SKILL.md', reference, 'assets/LICENSE.txt'):
+                resource_uri = f'skill://{name}/{path}'
+                resource = next(r for r in entry['resources'] if r['uri'] == resource_uri)
+                self.assertIn(resource_uri, resources)
+                contents = rpc('resources/read', uri=resource_uri)['contents'][0]
+                raw = contents['text'].encode() if 'text' in contents else base64.b64decode(contents['blob'])
+                self.assertEqual(resource['digest'], 'sha256:' + hashlib.sha256(raw).hexdigest())
+                self.assertEqual(raw, (ROOT / 'distribution/skills' / name / path).read_bytes())
+        self.assertEqual(plane.manifest()['skill']['name'], 'project-intelligence')
+        self.assertLessEqual(len(entrypoint.encode()), 8192)
 
     def test_bundle_frontmatter_without_optional_yaml(self):
         original_import = __import__
@@ -133,7 +172,7 @@ class SkillsExtensionTests(unittest.TestCase):
                 {'id': 1, 'method': 'skills/get', 'params': {'uri': URI}}, skill_plane=plane,
             )
         entry = reply['result']['skill']
-        self.assertEqual(entry['frontmatter']['metadata']['version'], '1.4.0')
+        self.assertEqual(entry['frontmatter']['metadata']['version'], '1.5.0')
         self.assertEqual(entry['frontmatter']['metadata']['mcp-api'], '>=1.3.0 <2.0.0')
         self.assertEqual(entry['frontmatter']['license'], 'Apache-2.0')
 

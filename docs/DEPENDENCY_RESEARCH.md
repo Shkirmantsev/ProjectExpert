@@ -84,6 +84,11 @@ disassembly or a reconstruction.
 
 ## Wiki reuse
 
+Load `skill://project-intelligence-research/SKILL.md` over MCP to trace a
+finding to a project file or dependency excerpt. Use the
+[Wiki maintenance skill](../distribution/skills/project-intelligence-wiki/SKILL.md)
+when adding that finding to the target project's knowledge.
+
 Verified findings belong in the curated Wiki so the next session starts with
 them instead of repeating the research:
 

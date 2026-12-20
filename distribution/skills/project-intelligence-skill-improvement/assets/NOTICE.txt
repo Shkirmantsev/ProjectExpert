@@ -1,0 +1,3 @@
+ProjectExpert MCP skill
+Copyright 2026 Dimitri Schkirmanzew
+Licensed under the Apache License, Version 2.0.

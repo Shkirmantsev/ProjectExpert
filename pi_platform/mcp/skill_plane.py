@@ -89,10 +89,6 @@ def _sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 class SkillDistributionPlane:
     """§38 distribution plane.
 
@@ -124,8 +120,21 @@ class SkillDistributionPlane:
         self._agent_adapter_version = agent_adapter_version
         self._runtime_index_schema_version = (
             runtime_index_schema_version)
-        self._manifest = self._build_manifest()
         self._skill_entries, self._skill_files = self._snapshot_skills()
+        self._skills_index = tuple({
+            "name": item["frontmatter"]["name"],
+            "version": _skill_version(item["frontmatter"]),
+            "sha256": _sha256_bytes(self._skill_files[uri]),
+        } for uri, item in self._skill_entries.items())
+        self._legacy_resources = {}
+        for skill in self._skills_index:
+            prefix = f"skill://{skill['name']}/"
+            legacy = f"project-intelligence://skills/{skill['name']}/{skill['version']}/"
+            self._legacy_resources.update({
+                legacy + resource["uri"].removeprefix(prefix): resource["uri"]
+                for resource in self._skill_entries[prefix + "SKILL.md"]["resources"]
+            })
+        self._manifest = self._build_manifest()
 
     @property
     def skills_root(self) -> Path:
@@ -144,35 +153,18 @@ class SkillDistributionPlane:
                           separators=(",", ":")).encode("utf-8")
 
     def _build_manifest(self) -> _DistributionManifest:
-        skills_index: list[dict] = []
-        for skill_dir in sorted(p for p in self._skills_root.iterdir()
-                                if p.is_dir()):
-            skill_name = skill_dir.name
-            skill_md = skill_dir / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            sha = _sha256_file(skill_md)
-            frontmatter = _parse_frontmatter(skill_md.read_text())
-            version = _skill_version(frontmatter)
-            skills_index.append({
-                "name": skill_name,
-                "version": str(version),
-                "sha256": sha,
-            })
-        if not skills_index:
+        if not self._skills_index:
             raise SkillDistributionError(
                 f"no skill packages found under {self._skills_root}"
             )
-        primary = skills_index[0]
+        primary = next((skill for skill in self._skills_index
+                        if skill["name"] == "project-intelligence"),
+                       self._skills_index[0])
         return _DistributionManifest(
             platformVersion=self._platform_version,
             mcpApiVersion=self._mcp_api_version,
             knowledgeSchemaVersion=self._knowledge_schema_version,
-            skill={
-                "name": primary["name"],
-                    "version": primary["version"],
-                    "sha256": primary["sha256"],
-                },
+            skill=primary,
             okf={"supported": ["0.2"]},
             agentAdapters=self._agent_adapters,
             a2aAdapterVersion=self._a2a_adapter_version,
@@ -188,7 +180,11 @@ class SkillDistributionPlane:
                 continue
             if skill_dir.is_symlink():
                 raise SkillDistributionError("symlinked skill directory")
-            frontmatter = _extension_frontmatter((skill_dir / "SKILL.md").read_bytes())
+            skill_md = skill_dir / "SKILL.md"
+            if skill_md.is_symlink():
+                raise SkillDistributionError("symlinked skill entrypoint")
+            markdown = skill_md.read_bytes()
+            frontmatter = _extension_frontmatter(markdown)
             name = frontmatter.get("name")
             if (name != skill_dir.name or not isinstance(name, str)
                     or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
@@ -206,7 +202,7 @@ class SkillDistributionPlane:
                 total += path.stat().st_size
                 if len(resources) >= 512 or total > 16 * 1024 * 1024:
                     raise SkillDistributionError("skill exceeds SEP-2640 package limits")
-                raw = path.read_bytes()
+                raw = markdown if path == skill_md else path.read_bytes()
                 uri = f"skill://{name}/" + quote(path.relative_to(skill_dir).as_posix(), safe="/")
                 files[uri] = raw
                 resources.append({"uri": uri, "digest": "sha256:" + _sha256_bytes(raw),
@@ -237,106 +233,20 @@ class SkillDistributionPlane:
         return metadata
 
     def list_resources(self) -> tuple[str, ...]:
-        prefix = "project-intelligence://"
-        out = [prefix + "distribution/manifest",
-               prefix + "skills/index"]
-        for skill_dir in sorted(p for p in self._skills_root.iterdir()
-                                if p.is_dir()):
-            skill_name = skill_dir.name
-            skill_md = skill_dir / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            frontmatter = _parse_frontmatter(skill_md.read_text())
-            version = str(_skill_version(frontmatter))
-            out.append(f"{prefix}skills/{skill_name}/{version}/SKILL.md")
-            for ref_dir in (skill_dir / "references",):
-                if not ref_dir.is_dir():
-                    continue
-                for ref in sorted(p for p in ref_dir.iterdir()
-                                  if p.is_file()):
-                    out.append(
-                        f"{prefix}skills/{skill_name}/{version}/references/"
-                        f"{ref.name}"
-                    )
-            assets_dir = skill_dir / "assets"
-            if assets_dir.is_dir():
-                for asset in sorted(p for p in assets_dir.iterdir()
-                                    if p.is_file()):
-                    out.append(
-                        f"{prefix}skills/{skill_name}/{version}/assets/"
-                        f"{asset.name}"
-                    )
-        return tuple(out) + tuple(self._skill_files)
+        return ("project-intelligence://distribution/manifest",
+                "project-intelligence://skills/index",
+                *self._legacy_resources, *self._skill_files)
 
     def read_resource(self, uri: str) -> bytes:
-        if uri.startswith("skill://"):
-            if uri not in self._skill_files:
-                raise SkillDistributionError("unknown skill resource URI")
-            return self._skill_files[uri]
-        if not uri.startswith("project-intelligence://"):
-            raise SkillDistributionError(
-                f"unsupported URI scheme: {uri!r}"
-            )
-        path = uri[len("project-intelligence://"):]
-        parts = path.split("/")
-        if len(parts) >= 2 and parts[0] == "distribution" and \
-                parts[1] == "manifest":
+        if uri == "project-intelligence://distribution/manifest":
             return self.manifest_bytes()
-        if len(parts) >= 2 and parts[0] == "skills" and parts[1] == "index":
-            return self._skills_index_bytes()
-        if len(parts) >= 4 and parts[0] == "skills":
-            skill_name = parts[1]
-            version = parts[2]
-            tail = parts[3:]
-            skill_dir = self._skills_root / skill_name
-            if not skill_dir.is_dir():
-                raise SkillDistributionError(
-                    f"unknown skill: {skill_name!r}"
-                )
-            relative = Path(*tail) if tail else Path("SKILL.md")
-            target = skill_dir / relative
-            if not target.is_file():
-                raise SkillDistributionError(
-                    f"resource not found: {uri!r}"
-                )
-            # Refuse to escape the skill dir; refuse symlinks.
-            try:
-                target.resolve().relative_to(skill_dir.resolve())
-            except ValueError as exc:
-                raise SkillDistributionError(
-                    f"resource escapes skill directory: {uri!r}"
-                ) from exc
-            if target.is_symlink():
-                raise SkillDistributionError(
-                    f"refusing to serve symlink: {uri!r}"
-                )
-            frontmatter = _parse_frontmatter(
-                (skill_dir / "SKILL.md").read_text())
-            pinned_version = str(_skill_version(frontmatter))
-            if pinned_version != version:
-                raise SkillDistributionError(
-                    f"resource pinned at version {pinned_version!r}; "
-                    f"requested {version!r}"
-                )
-            return target.read_bytes()
-        raise SkillDistributionError(f"unsupported URI: {uri!r}")
-
-    def _skills_index_bytes(self) -> bytes:
-        index: list[dict] = []
-        for skill_dir in sorted(p for p in self._skills_root.iterdir()
-                                if p.is_dir()):
-            skill_md = skill_dir / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            frontmatter = _parse_frontmatter(skill_md.read_text())
-            index.append({
-                "name": skill_dir.name,
-                "version": str(_skill_version(frontmatter)),
-                "sha256": _sha256_file(skill_md),
-            })
-        return json.dumps({"skills": index},
-                          sort_keys=True, separators=(",", ":")
-                          ).encode("utf-8")
+        if uri == "project-intelligence://skills/index":
+            return json.dumps({"skills": self._skills_index}, sort_keys=True,
+                              separators=(",", ":")).encode("utf-8")
+        canonical = self._legacy_resources.get(uri, uri)
+        if canonical not in self._skill_files:
+            raise SkillDistributionError(f"unknown skill resource URI: {uri!r}")
+        return self._skill_files[canonical]
 
 
 def _skill_version(frontmatter: Mapping[str, object]) -> str:
@@ -406,8 +316,3 @@ def _extension_frontmatter(raw: bytes) -> Mapping[str, object]:
     except (TypeError, ValueError) as exc:
         raise SkillDistributionError("frontmatter must contain JSON-compatible values") from exc
     return result
-
-
-def _parse_frontmatter(markdown: bytes | str) -> Mapping[str, object]:
-    raw = markdown.encode("utf-8") if isinstance(markdown, str) else markdown
-    return _extension_frontmatter(raw)

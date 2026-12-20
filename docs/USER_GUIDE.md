@@ -72,6 +72,22 @@ use `POST`. This endpoint is the product's own MCP server — it is not the
 harness project-context MCP described in the
 [configuration reference](PRODUCTION_INSTALL.md).
 
+Discover the published workflows with `skills/list` and `skills/get`, then
+read the selected skill with `resources/read`. For clients without the Skills
+extension, use `resources/list` and `resources/read`.
+
+| Workflow | MCP resource |
+|---|---|
+| Maintain the Wiki during regular work, consolidate pages, and plan reviewed removal | `skill://project-intelligence-wiki/SKILL.md` |
+| Verify code, document, and dependency evidence and carry durable findings into the Wiki | `skill://project-intelligence-research/SKILL.md` |
+| Capture a repeatable lesson and improve repository-owned skills through review | `skill://project-intelligence-skill-improvement/SKILL.md` |
+
+The [main skill](../distribution/skills/project-intelligence/SKILL.md) routes
+between these workflows. The product catalog is published as read-only MCP
+resources. The skill improvement workflow automatically looks for reusable
+lessons during work and updates authorized, version-controlled source files
+through the repository's normal review process.
+
 Useful tool groups:
 
 | Group | Tools |

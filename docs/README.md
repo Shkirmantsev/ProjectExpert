@@ -4,6 +4,8 @@
 
 ## Setup and daily work
 
+- [Product MCP skills and workflows](USER_GUIDE.md#mcp-for-coding-assistants) cover Wiki maintenance, project research, and skill improvement.
+
 - [Embedding throughput and local UI administration](EMBEDDING_PERFORMANCE_AND_LOCAL_UI_ADMIN_DESIGN.md) — design, implementation, measurements and hardware acceptance.
 
 - [Production source recovery](PRODUCTION_SOURCE_RECOVERY.md): strict multilingual decoding, retry suspension, safe stop and offline diagnostics.
@@ -26,6 +28,7 @@
 - [Managed fast workspace](FAST_WORKSPACE.md): optional local volumes, source exclusions, backup and recovery; platform acceptance limits.
 - [Production install](PRODUCTION_INSTALL.md): locked semantic dependencies and production/core container targets.
 - [Production license review](PRODUCTION_LICENSE_REVIEW.md): accepted exact closure, retained obligations and wheel-license evidence.
+- [Licenses and attribution](THIRD_PARTY_LICENSES.md) for ProjectExpert, the MCP skills, and bundled dependencies.
 - [Engineering conventions](conventions/README.md): task-specific design, implementation, testing, and review defaults.
 - [Accepted project state ("actual is")](../openspec/CURRENT.md): all current capability requirements.
 - [OpenSpec workflow](../openspec/README.md): artifact dependencies and adoption.

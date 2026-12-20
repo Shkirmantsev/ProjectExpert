@@ -7,10 +7,11 @@ name = "pi-platform"
 version = "0.1.0"
 description = "Portable project intelligence with semantic search, MCP, REST and UI"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "distribution/skills/*/assets/LICENSE.txt", "distribution/skills/*/assets/NOTICE.txt"]
 requires-python = ">=3.11"
 keywords = ["project-intelligence", "version-aware", "retrieval", "okf"]
-authors = [{ name = "Project Intelligence Platform Contributors" }]
+authors = [{ name = "Dimitri Schkirmanzew" }, { name = "Project Intelligence Platform Contributors" }]
 
 dependencies = [
     # Phase 1 ships Python standard-library only by default. The CI
@@ -47,6 +48,14 @@ include = ["pi_platform*"]
 "distribution/licenses" = ["distribution/licenses/dependency-inventory.json", "distribution/licenses/model-licenses.json", "distribution/licenses/production-dependency-inventory.json", "distribution/licenses/production-java-dependency-inventory.json", "distribution/licenses/production-license-evidence.json", "distribution/licenses/tree-sitter-LICENSE.txt", "distribution/licenses/tree-sitter-java-LICENSE.txt", "distribution/licenses/tree-sitter-javascript-LICENSE.txt", "distribution/licenses/tree-sitter-typescript-LICENSE.txt"]
 "distribution/skills/project-intelligence" = ["distribution/skills/project-intelligence/SKILL.md"]
 "distribution/skills/project-intelligence/references" = ["distribution/skills/project-intelligence/references/*.md"]
+"distribution/skills/project-intelligence/assets" = ["distribution/skills/project-intelligence/assets/*.txt"]
+"distribution/skills/project-intelligence-wiki" = ["distribution/skills/project-intelligence-wiki/SKILL.md"]
+"distribution/skills/project-intelligence-wiki/assets" = ["distribution/skills/project-intelligence-wiki/assets/*.txt"]
+"distribution/skills/project-intelligence-wiki/references" = ["distribution/skills/project-intelligence-wiki/references/*.md"]
+"distribution/skills/project-intelligence-research" = ["distribution/skills/project-intelligence-research/SKILL.md"]
+"distribution/skills/project-intelligence-research/assets" = ["distribution/skills/project-intelligence-research/assets/*.txt"]
+"distribution/skills/project-intelligence-skill-improvement" = ["distribution/skills/project-intelligence-skill-improvement/SKILL.md"]
+"distribution/skills/project-intelligence-skill-improvement/assets" = ["distribution/skills/project-intelligence-skill-improvement/assets/*.txt"]
 "distribution/okf-profile" = ["distribution/okf-profile/PROFILE.md"]
 "distribution/okf-profile/template" = ["distribution/okf-profile/template/*.md"]
 

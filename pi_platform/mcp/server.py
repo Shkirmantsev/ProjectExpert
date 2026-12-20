@@ -141,7 +141,8 @@ DEFAULT_SERVER_IDENTITY: dict[str, str] = {
     "vendor": "project-intelligence",
     "serverVersion": "0.8.0",
     "mcpApiVersion": "1.3.0",
-    "license": "Apache-2.0",
+    "license": "MIT",
+    "author": "Dimitri Schkirmanzew",
 }
 
 
