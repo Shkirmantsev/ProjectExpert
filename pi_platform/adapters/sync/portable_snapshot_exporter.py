@@ -93,7 +93,7 @@ def _stage_proposal(target, cache_root, staging, include_vectors, cap, maximum_t
     current = target / 'project-knowledge'
     knowledge.mkdir(mode=0o700)
     from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
-    inventory = {e.path: e for e in RepositorySourceDiscovery().discover(target).entries}
+    inventory = {e.path: e for e in RepositorySourceDiscovery.for_cache(cache_root).discover(target).entries}
     source_count = 0
     with exclusive_indexer(cache_root), closing(sqlite3.connect(
             f'{(cache_root / "indexing-state.sqlite").as_uri()}?mode=ro', uri=True)) as production:
@@ -457,7 +457,7 @@ def publish_export(target, cache_root, staging_id, *, authorize):
             if proposal.get('securityPolicyHash') != sha(encode(source_reviews(cache_root))):
                 raise PortableSnapshotError('Source security policy moved; restage current generation')
             from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
-            inventory = {e.path: e for e in RepositorySourceDiscovery().discover(target).entries}
+            inventory = {e.path: e for e in RepositorySourceDiscovery.for_cache(cache_root).discover(target).entries}
             for (raw,) in records.execute("SELECT body FROM records WHERE kind='source'"):
                 body = json.loads(raw)['body']
                 entry = inventory.get(body['path'])

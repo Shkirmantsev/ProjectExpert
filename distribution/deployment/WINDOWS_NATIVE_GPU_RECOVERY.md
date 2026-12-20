@@ -224,3 +224,44 @@ retrying. A cleanup warning means managed stop should be retried.
    A flat counter for an eligible worker warrants checking its route and
    benchmark result. A media-heavy window keeps images on the primary.
    Do not infer a throughput improvement from GPU percentages alone.
+
+## Docker Desktop with Hyper-V and Postman
+
+Select the Hyper-V Linux-container backend in an all-users installation of
+Docker Desktop. The kit still runs Linux containers. In PowerShell, check
+`docker context show`, `docker info --format '{{.OSType}}'` (expect `linux`),
+and `docker compose version` before starting the deployment. Workspace volumes
+belong to the selected Docker engine. Import the workspace and restore a verified
+checkpoint or portable snapshot in the new engine if switching from WSL 2.
+[Docker Desktop Windows installation](https://docs.docker.com/desktop/setup/install/windows-install/).
+
+For Hyper-V, the accelerator runs as a verified native Windows llama-server
+or the kit uses its CPU sidecar. Docker Desktop's `--gpus` passthrough to
+Linux containers uses the WSL 2 backend.
+[Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/).
+
+
+Run `make platform-start` and use the published loopback URL reported by the
+launcher. The production container verifies its Windows host route before
+using a native embedding server. During detached Compose startup the kit
+retries short backend connection failures twice. If the Docker daemon remains
+unavailable, restart the engine and rerun `make platform-start` so the pending
+activation can be reconciled.
+
+Import the [ProjectExpert Postman collection](ProjectExpert.postman_collection.json).
+Use the Windows desktop app or the Postman web app with the Desktop Agent.
+Set `base_url` to the launcher's loopback URL and, if configured, put
+`pi_ui_token` in a private local Postman environment for administrator
+requests. Try **Liveness**, **Search readiness**, and **Retrieve evidence** in
+that order. Use the same collection to exercise the pause and resume API.
+[Postman Desktop Agent](https://learning.postman.com/docs/getting-started/basics/about-postman-agent/).
+
+For the 2 GiB MX550, begin with the default single native slot. The Q8 projector
+runs on the CPU, and Windows reports shared GPU memory separately from
+dedicated VRAM. A shared-memory number alone cannot identify paging or a leak.
+For a comparable measurement, record peak and idle dedicated VRAM, shared GPU
+memory, and the llama-server process's private working set during the same
+media workload. Compare the default profile with `PI_ACCELERATOR=cpu` and keep
+two slots only if the physical test shows a throughput benefit within memory
+limits. Windows Auto requires a 15% CPU-to-GPU latency lead before selecting GPU
+as the primary when running its cold-start comparison.

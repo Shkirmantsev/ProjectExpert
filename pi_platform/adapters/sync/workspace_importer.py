@@ -26,7 +26,7 @@ def safe_path(name):
         raise ValueError('unsafe source path')
     for x in p.parts:
         low = x.lower()
-        if low in RESERVED or low.startswith('.env') or low.endswith(('.pem', '.key', '.p12', '.pfx')) or low in {'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'credentials', 'credentials.json', '.ssh', '.aws', '.azure', '.kube', '.docker', '.npmrc', '.pypirc', '.netrc', '.git-credentials'}:
+        if low in RESERVED or low.startswith(('.env', '.dev_db_dump_')) or low.endswith(('.pem', '.key', '.p12', '.pfx')) or low in {'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'credentials', 'credentials.json', '.ssh', '.aws', '.azure', '.kube', '.docker', '.npmrc', '.pypirc', '.netrc', '.git-credentials'}:
             raise ValueError('excluded source path')
     return p
 

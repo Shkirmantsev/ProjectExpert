@@ -596,11 +596,15 @@ try {
         if ($gpuMedian -and $cpuMedian) {
             $measurements = @{ cpu = [double]$cpuMedian; $plan.backend = [double]$gpuMedian }
             $decision = Resolve-PlanWithMeasurements $plan $measurements
-            if (-not $decision -or -not $decision.ok -or $decision.backend -eq 'cpu') {
-                Write-Output "The $($plan.backend) profile is not faster than the CPU baseline; using the CPU profile."
-                Write-Output "Rejected inference candidates: $($plan.backend) (not faster than the cpu baseline)"
+            # A small apparent lead is within startup measurement noise.
+            # Keep the qualified GPU available for optional document work.
+            $clearLead = [double]$cpuMedian -ge 1.15 * [double]$gpuMedian
+            if (-not $decision -or -not $decision.ok -or $decision.backend -eq 'cpu' -or -not $clearLead) {
+                Write-Output "The $($plan.backend) profile did not show a clear lead over CPU; using CPU for the primary."
+                $reason = if ($decision -and $decision.ok -and $decision.backend -ne 'cpu') { 'uncertain_speedup' } else { 'not_faster_than_cpu' }
+                Write-Output "Rejected inference candidates: $($plan.backend) ($reason)"
                 $plan = [pscustomobject]@{ok=$true;backend='cpu';device='none';fit_target_mib=192;transport='container';
-                    measurements=$measurements; rejections=@($plan.rejections | Where-Object { $_ }) + @(@{backend=$plan.backend;reason_code='not_faster_than_cpu'})}
+                    measurements=$measurements; rejections=@($plan.rejections | Where-Object { $_ }) + @(@{backend=$plan.backend;reason_code=$reason})}
             } else {
                 $plan | Add-Member -NotePropertyName measurements -NotePropertyValue $measurements -Force
                 Write-Output "Measured median latency: $($plan.backend)=$gpuMedian, cpu=$cpuMedian"

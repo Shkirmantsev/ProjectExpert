@@ -64,6 +64,21 @@ function Assert-DeploymentContinuing {
     }
 }
 
+function Invoke-WorkspaceWaitProbe($ProbeParameters, [bool]$Retryable) {
+    $result = Invoke-PinnedNativeProbe @ProbeParameters
+    foreach ($delay in @(2, 5)) {
+        if (-not $Retryable -or $result.exit_code -eq 0 -or
+            ($result.stderr + $result.stdout) -notmatch 'timed out dialing Hyper-V socket|failed to connect to the backend') {
+            break
+        }
+        Write-Warning "Docker backend is temporarily unavailable; retrying service startup in $delay seconds."
+        Start-Sleep -Seconds $delay
+        Assert-DeploymentContinuing
+        $result = Invoke-PinnedNativeProbe @ProbeParameters
+    }
+    return $result
+}
+
 function Invoke-WorkspaceCompose {
     $compose = @($args)
     $dockerArguments = @()
@@ -112,7 +127,9 @@ function Invoke-WorkspaceCompose {
                 $seconds = if ($idx -ge 0) { [int]$compose[$idx + 1] } else { 1800 }
                 $probeParams.TimeoutMs = 1000 * ($seconds + 30)
             } elseif ($routeProbe) { $probeParams.TimeoutMs = 45000 }
-            $probe = Invoke-PinnedNativeProbe @probeParams
+            $retryUp = $waiting -and $compose -contains '-d' -and
+                $compose -notcontains '--force-recreate' -and $compose -notcontains '--build'
+            $probe = Invoke-WorkspaceWaitProbe $probeParams $retryUp
             Assert-DeploymentContinuing
             if ($waiting -and $probe.stderr) { Write-Host $probe.stderr }
             $nativeExitCode = $probe.exit_code
@@ -132,8 +149,7 @@ function Get-DocumentPoolThreads([int]$WorkerCount = 1) {
     $value = Get-WorkspaceValue 'PI_EMBED_POOL_THREADS'
     if ($value) { $value = $value.Trim() }
     $capacity = [Environment]::ProcessorCount
-    if (-not $value) { $value = [string][Math]::Min(8, [Math]::Ceiling($capacity / 4)) }
-    if ($value -notmatch '^[1-9][0-9]{0,5}$' -or [int]$value -gt $capacity) {
+    if ($value -and ($value -notmatch '^[1-9][0-9]{0,5}$' -or [int]$value -gt $capacity)) {
         throw "PI_EMBED_POOL_THREADS must be between 1 and $capacity"
     }
     $target = Get-WorkspaceValue 'PI_CPU_TARGET_PERCENT'
@@ -142,6 +158,9 @@ function Get-DocumentPoolThreads([int]$WorkerCount = 1) {
         throw 'PI_CPU_TARGET_PERCENT must be between 1 and 100'
     }
     $limit = [Math]::Max(1, [Math]::Floor($capacity * [int]$target / (100 * $WorkerCount)))
+    # Leave CPU headroom for the primary and ingestion while optional
+    # document workers run alongside both.
+    if (-not $value) { return [string][Math]::Max(1, [Math]::Floor($limit / 2)) }
     if ([int]$value -gt $limit) {
         Write-Warning "Document worker threads capped at $limit for $WorkerCount concurrent workers."
     }

@@ -132,7 +132,7 @@ def _dependency_pin_conflicts(entities):
             yield Relation(left.id, right.id, 'CONFLICTS_WITH', evidence=(evidence,), knowledgeState=state)
 
 
-def _candidate_graph(target, cache_root, cache, *, progress=None):
+def _candidate_graph(target, cache_root, cache, *, previous_root=None, progress=None):
     """Snapshot graph bodies into a disposable generation, never canonical Git."""
     from pi_platform.adapters.runtime.sharded_graph import LocalShardedGraph
     from pi_platform.adapters.runtime.graph_expansion import ProductionGraphExpansion, canonical_relation_family
@@ -176,7 +176,8 @@ def _candidate_graph(target, cache_root, cache, *, progress=None):
     generation = hashlib.sha256('\n'.join(sorted(bodies)).encode()).hexdigest()
     graph = LocalShardedGraph(cache_root / 'indexes' / 'graph' / generation)
     from pi_platform.adapters.runtime.candidate_artifacts import build_graph_shards
-    build_graph_shards(graph, tuple(entities.values()), tuple(relations.values()), progress=progress)
+    build_graph_shards(graph, tuple(entities.values()), tuple(relations.values()),
+                       previous_root=previous_root, progress=progress)
     from collections import defaultdict
     by_entity = defaultdict(list)
     by_symbol = defaultdict(list)
@@ -460,6 +461,13 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                     and (managed_execution or {}).get('backend', os.environ.get('PI_INFERENCE_BACKEND'))
                     == os.environ.get('PI_INFERENCE_BACKEND'))
 
+    def report_pdf_workers(status):
+        from pi_platform.core.runtime.runtime_checkpoint import atomic_json
+        try:
+            atomic_json(cache_root / 'pdf-admission.json', {'job_id': durable_cache.generation, **status})
+        except OSError:
+            pass  # Status is advisory; it does not own the source transaction.
+
     def report_document_pool(status):
         from pi_platform.adapters.orchestration.managed_runtime import save_json
         try:
@@ -533,8 +541,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                     report={**portable_import, 'missingSources': missing})
             reports = ()
         elif (durable_cache is not None and pdf_entries and config.docling_enabled
-              and (parallel or int(os.environ.get('PI_PDF_WORKERS', '1')) > 1)):
-            from pi_platform.adapters.pdf.process_sources import run_pdf_sources
+              and (parallel or os.environ.get('PI_PDF_WORKERS', 'auto') not in ('1', 'auto'))):
+            from pi_platform.adapters.pdf.process_sources import pdf_cpu_plan, run_pdf_sources
             if pdf_db is not None:
                 pdf_db.commit()
                 pdf_db.close()
@@ -543,9 +551,8 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
             pdf_sources = [source for source in sources if source.family == 'pdf']
             pool = driver.resource_pool
             concurrent = parallel and bool(regular_sources) and pool.capacity > 1
-            cpu_limit = pool.capacity - 1 if concurrent else pool.capacity
-            requested = int(os.environ.get('PI_PDF_WORKERS', '1'))
-            threads = min(cpu_limit, max(1, int(os.environ.get('PI_PDF_THREADS', '1'))))
+            cpu_limit = max(1, pool.capacity // 2) if concurrent else pool.capacity
+            requested, threads = pdf_cpu_plan(cpu_limit)
             pdf_cpu = min(requested, cpu_limit // threads) * threads
             keys = {source.id: driver.pipeline_key(source) for source in pdf_sources}
 
@@ -558,6 +565,7 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
                     documents_db_path=cache_root / 'documents-v2.sqlite', asset_root=cache_root / 'document-assets',
                     embedding_model_id=settings.model_id, pipeline_keys=keys, resource_pool=pool,
                     diagnostics=pdf_admission, cancellation=token, cpu_limit=cpu_limit,
+                    on_admission=report_pdf_workers,
                     on_report=(lambda report: warmup.accept(report, project=prewarm_pdf_text)) if warmup else None)
 
             regular, pdf_reports = _parse_source_groups(run_regular, run_pdf, parallel=concurrent, cancellation=cancellation)
@@ -759,7 +767,9 @@ def _index_repository(*, target, cache_root, inventory, previous_inventory, sett
         if durable_cache is not None:
             cache.artifact('exact', 'sqlite-fts', exact_path, corpus_hash, len(catalog))
         progress('graph', 0)
+        previous_graph = cache.published_artifact('graph') if durable_cache is not None else None
         graph_expansion, graph_node_ids, conflict_edges, stale_nodes = _candidate_graph(target, cache_root, cache,
+            previous_root=previous_graph.parent if previous_graph else None,
             progress=lambda completed, total: progress('graph', total, completed,
                 state='complete' if completed == total else 'running'))
         if durable_cache is not None:

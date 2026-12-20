@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "MIGRATION_ISSUES_4_with_remote_analysis.md"
+  ],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Added native Windows retry, local Postman collection, PDF native text fallback, MCP page and line provenance, and incremental graph/checkpoint storage."
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "The local fixes can be pushed for hosted CI. Validate the matching kit and production image on the work PC before accepting the hardware-dependent items.",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "continue",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-20T19:30:18+00:00",
+    "id": "harden-windows-production-ingestion",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-20T19:51:02+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Address report problems 20\u201332 and requested log filters, incremental storage, Hyper-V and Postman, pause/resume, GPU memory, PDF native text, citation and automatic concurrency with focused validation"
+    ],
+    "goal": "Fix Windows production migration failures and improve indexing, storage, and administration",
+    "openspec_change": "harden-windows-production-ingestion",
+    "status": "reviewing"
+  },
+  "verification": {
+    "passed": [
+      "Full Linux harness passed, including OpenSpec strict validation, the production inventory gate, project-context tests and artifact manifest. The Go workspace agent suite and a real local start/pause/status/unpause CLI smoke test passed."
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

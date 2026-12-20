@@ -811,3 +811,7 @@ native host asset extraction/probes. New native plans include requested/selected
 backend and authenticated container-to-host embedding smoke; they do not claim
 hardware success merely from a device list. Source-only kits need an explicit
 compatible PI_IMAGE. Windows hardware performance remains an operator test.
+
+For Docker Desktop with Hyper-V, the importable Postman collection, and
+Windows accelerator diagnostics, see
+[Windows runtime recovery](WINDOWS_NATIVE_GPU_RECOVERY.md#docker-desktop-with-hyper-v-and-postman).

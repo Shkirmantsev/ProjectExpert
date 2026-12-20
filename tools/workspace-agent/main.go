@@ -63,7 +63,7 @@ func excluded(name string) bool {
 		case ".worktrees", ".git", ".svn", ".hg", ".projectexpert-workspace", "project-knowledge", ".project-intelligence-cache", ".project-intelligence-deploy", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", "out", ".next", "vendor", "third_party", "generated", ".generated", "credentials", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".ssh", ".aws", ".azure", ".kube", ".docker", ".npmrc", ".pypirc", ".netrc", ".git-credentials":
 			return true
 		}
-		if strings.HasPrefix(p, ".env") || strings.HasSuffix(p, ".pem") || strings.HasSuffix(p, ".key") || strings.HasSuffix(p, ".p12") || strings.HasSuffix(p, ".pfx") {
+		if strings.HasPrefix(p, ".env") || strings.HasPrefix(p, ".dev_db_dump_") || strings.HasSuffix(p, ".pem") || strings.HasSuffix(p, ".key") || strings.HasSuffix(p, ".p12") || strings.HasSuffix(p, ".pfx") {
 			return true
 		}
 	}

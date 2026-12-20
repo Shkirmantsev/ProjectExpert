@@ -31,6 +31,28 @@ try {
         throw 'Two optional workers did not share the thread ceiling'
     }
 
+    $script:probeCodes = [System.Collections.Generic.Queue[int]]::new()
+    $script:probeCodes.Enqueue(1)
+    $script:probeCodes.Enqueue(0)
+    $script:retryCalls = 0
+    function Assert-DeploymentContinuing {}
+    function Start-Sleep { param([int]$Seconds) }
+    function Invoke-PinnedNativeProbe {
+        $script:retryCalls++
+        $code = $script:probeCodes.Dequeue()
+        [pscustomobject]@{
+            exit_code=$code; stdout=''
+            stderr=$(if ($code) { 'failed to connect to the backend: timed out dialing Hyper-V socket' } else { '' })
+        }
+    }
+    if ((Invoke-WorkspaceWaitProbe @{} $true).exit_code -ne 0 -or $script:retryCalls -ne 2) {
+        throw 'Retryable Hyper-V backend failure did not recover'
+    }
+    $script:probeCodes.Enqueue(1)
+    if ((Invoke-WorkspaceWaitProbe @{} $false).exit_code -ne 1 -or $script:retryCalls -ne 3) {
+        throw 'A non-idempotent startup was retried'
+    }
+
     $script:fixtureId = 'a' * 64
     $script:unknownDaemon = $false
     $script:stopCount = 0

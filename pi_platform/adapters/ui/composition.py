@@ -738,6 +738,9 @@ class PublishedRetrieval:
             pool = load_json(self.indexing_state_path.parent / 'document-pool.json')
             if pool.get('job_id') != progress['job_id']:
                 pool = {}
+            pdf = load_json(self.indexing_state_path.parent / 'pdf-admission.json')
+            if pdf.get('job_id') == progress['job_id']:
+                progress['pdf_admission'] = pdf
         if runtime is None:
             return {**({'indexing_progress': progress} if progress else {}),
                     **({'execution': document_execution_status(embedding_execution_status(None), pool)}
@@ -851,7 +854,7 @@ def build_ui_service(
         from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
         from pi_platform.core.orchestration.repository_indexing import index_repository
         from pi_platform.core.control.retrieval_settings import load_retrieval_settings
-        discovery = RepositorySourceDiscovery()
+        discovery = RepositorySourceDiscovery.for_cache(cache_root)
         runtime = index_repository(
             target=repo_root, cache_root=cache_root,
             inventory=discovery.discover(repo_root), previous_inventory=None,

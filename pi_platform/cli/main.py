@@ -374,6 +374,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reindex_parser.add_argument("--target", type=Path, default=Path("."),
                                 help="target repository root (default: current directory)")
+    indexing = sub.add_parser("indexing", help="control background indexing on the local server")
+    indexing.add_argument("action", choices=("status", "pause", "unpause", "resume"))
+    indexing.add_argument("--port", type=int, default=DEFAULT_UI_PORT)
+    prune = sub.add_parser("indexing-artifacts", help="plan pruning obsolete derived indexes with serving stopped")
+    prune.add_argument("--target", type=Path, default=Path("."))
+    prune.add_argument("--cache-root", type=Path, default=DEFAULT_RUNTIME_CACHE)
+    prune.add_argument("--apply", action="store_true", help="remove obsolete files after stopping serving processes")
     source_failures = sub.add_parser(
         "source-failures", help="show the private report from the last repository source pass",
     )
@@ -1207,6 +1214,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     def execute_admin_job(kind, details):
         if kind == "reindex":
+            if monitor.indexing_control_status()['paused']:
+                raise RuntimeError('Indexing is paused. Unpause indexing before requesting an update.')
             try:
                 # Use the monitor's serialized refresh/publication path. A direct
                 # bootstrap here left its baseline stale and scheduled another
@@ -1263,10 +1272,36 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
+    def record_unchanged_workspace(current):
+        from ..core.sync.workspace_sync_contract import WorkspaceSyncFence
+        from ..core.sync.version_monitor import read_project_version
+        from ..core.runtime.runtime_checkpoint import atomic_json
+
+        fence = WorkspaceSyncFence(target)
+        workspace = fence.committed()
+        active = service._retrieval.handle
+        marker = cache_root / 'workspace-index.json'
+        if workspace is None or active is None or active.version is None:
+            return
+        try:
+            if json.loads(marker.read_text(encoding='utf-8')).get('sync_generation') == workspace['generation']:
+                return
+        except (OSError, ValueError):
+            pass
+        with fence.lease() as verified:
+            if read_project_version(target, cache_root=cache_root) == current:
+                atomic_json(marker, {'sync_generation': verified['generation'],
+                                     'index_generation': active.version.active_index_generation})
+
     monitor = PollingProjectVersionMonitor(
         target, on_change=refresh, on_error=failed, cache_root=cache_root,
         debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+        on_unchanged=record_unchanged_workspace,
     )
+    server.indexing_control = monitor
+    server.source_exclusion_cache = cache_root
+    if monitor.indexing_control_status()["paused"]:
+        readiness.end_refresh()
     server.admin_routes.interrupt_refresh = monitor.interrupt_refresh
     server.admin_routes.restore_progress_supported = True
     server.admin_routes.indexing_retry_status = monitor.indexing_retry_status
@@ -2573,7 +2608,7 @@ def _bootstrap_and_index_target_locked(
     settings = _dc_replace(load_retrieval_settings(target), bootstrap_state="indexing")
     save_retrieval_settings(settings, target)
 
-    discovery = RepositorySourceDiscovery()
+    discovery = RepositorySourceDiscovery.for_cache(cache_root)
     inv_path = cache_root / "source-inventory.json"
     prev_inv = discovery.load(inv_path)
     fresh_inv = discovery.discover(target)
@@ -2806,10 +2841,39 @@ def _cmd_source_failures(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_indexing_artifacts(args: argparse.Namespace) -> int:
+    from ..adapters.runtime.generation_gc import collect_search_artifacts
+
+    result = collect_search_artifacts(_resolve_cache_root(args), apply=args.apply)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _cmd_indexing(args: argparse.Namespace) -> int:
+    import http.client
+
+    headers = {'Content-Type': 'application/json'}
+    token = os.environ.get('PI_UI_TOKEN')
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    method = 'GET' if args.action == 'status' else 'PUT'
+    body = None if method == 'GET' else json.dumps({'paused': args.action == 'pause'})
+    connection = http.client.HTTPConnection('127.0.0.1', args.port, timeout=10)
+    try:
+        connection.request(method, '/api/v1/admin/indexing', body=body, headers=headers)
+        response = connection.getresponse()
+        print(response.read(65536).decode('utf-8'))
+        return 0 if response.status == 200 else 1
+    finally:
+        connection.close()
+
+
 def _cmd_reindex(args: argparse.Namespace) -> int:
     """Incrementally discover, reconcile, and reindex a target repository."""
 
     target = Path(getattr(args, "target", Path("."))).resolve()
+    if (target / DEFAULT_RUNTIME_CACHE / 'config/indexing-paused.json').is_file():
+        raise RuntimeError('Indexing is paused. Unpause indexing before requesting an update.')
     summary = _bootstrap_and_index_target(target)
     print(json.dumps(summary, indent=2))
     return 0
@@ -3122,6 +3186,8 @@ _DISPATCH.update(
         "inference": _cmd_inference,
         "chat": _cmd_chat,
         "reindex": _cmd_reindex,
+        "indexing": _cmd_indexing,
+        "indexing-artifacts": _cmd_indexing_artifacts,
         "source-failures": _cmd_source_failures,
         "doctor": _cmd_doctor,
     }

@@ -71,6 +71,8 @@ class _FakeMetadata:
     validFrom: str = ""
     validTo: str = ""
     gitCommit: str = ""
+    page: int | None = None
+    line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -281,7 +283,7 @@ class McpRetrieveContextOutputTests(unittest.TestCase):
 
     def test_provenance_lists_citations(self) -> None:
         hits = (_FakeHit(chunkId="c1", source="dense",
-                         metadata=_FakeMetadata()),)
+                         metadata=_FakeMetadata(page=4)),)
         ctx = _build_context(hits=hits)
         server = McpServer(context=ctx)
         result = _run(server.call_tool(
@@ -292,6 +294,8 @@ class McpRetrieveContextOutputTests(unittest.TestCase):
         self.assertEqual(len(provenance), 1)
         self.assertEqual(provenance[0]["chunkId"], "c1")
         self.assertEqual(provenance[0]["sourceReference"], "docs/spec.md")
+        self.assertEqual(provenance[0]["page"], 4)
+        self.assertNotIn("line", provenance[0])
 
     def test_project_version_summary_includes_snapshot(self) -> None:
         hits = (_FakeHit(chunkId="c1", source="dense",

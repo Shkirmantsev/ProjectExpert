@@ -1,4 +1,4 @@
-"""Explicit canonical-state GC; never deletes runtime artifacts or source files.
+"""Explicit canonical-state GC and offline derived search artifact pruning.
 
 Stop serving readers before applying. The indexer lease excludes builders, but
 cannot prove that an external process has released a generation read handle.
@@ -218,3 +218,62 @@ def collect(cache_root, *, active_job=None, previous_job=None, compatibility_has
             raise
         finally:
             db.close()
+
+
+def collect_search_artifacts(cache_root, *, apply=False):
+    """Plan deletion of obsolete derived graph/exact files with serving stopped.
+
+    Separate from canonical-state GC. Removing one graph link cannot remove
+    content shared by a retained generation. Unknown files are left in place.
+    """
+    from contextlib import closing
+    from pi_platform.core.runtime.runtime_checkpoint import (
+        _EXACT_ARTIFACT, _GRAPH_MANIFEST, _GRAPH_SHARD,
+    )
+
+    root = Path(cache_root).resolve()
+    with exclusive_indexer(root):
+        if any((root / name).exists() for name in (JOURNAL, 'restore-in-progress.json')):
+            raise IndexingStateError('Complete interrupted GC or restore before pruning artifacts')
+        state = root / 'indexing-state.sqlite'
+        if not state.is_file() or state.is_symlink() or state.stat().st_nlink != 1:
+            raise IndexingStateError('Artifact GC requires an existing regular indexing-state.sqlite')
+        with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            plan = _plan(db, active_job=None, previous_job=None, compatibility_hash=None,
+                         ttl_seconds=7 * 86400, now=time.time())
+            obsolete = set(plan['obsolete_jobs'])
+            protected, candidates = set(), set()
+            for row in db.execute('SELECT generation, artifact_name, relative_path FROM artifact_manifests'):
+                generation, name, relative = row
+                if ((name == 'exact' and _EXACT_ARTIFACT.fullmatch(relative))
+                        or (name == 'graph' and _GRAPH_MANIFEST.fullmatch(relative))):
+                    (candidates if generation in obsolete else protected).add(relative)
+
+        paths = []
+        for relative in sorted(candidates - protected):
+            path = root / relative
+            if path.resolve() != path or not path.is_file():
+                continue
+            if _EXACT_ARTIFACT.fullmatch(relative):
+                if not any(path.with_name(path.name + suffix).exists() for suffix in ('-wal', '-shm', '-journal')):
+                    paths.append(path)
+                continue
+            # Only recognize files produced by the candidate graph writer.
+            paths.extend(file for file in sorted(path.parent.rglob('*'))
+                         if file.is_file() and file.resolve() == file
+                         and (file in (path, path.with_name('edge-index.jsonl'))
+                              or _GRAPH_SHARD.fullmatch(file.relative_to(root).as_posix())))
+        logical_bytes = sum(path.stat().st_size for path in paths)
+        if apply:
+            directories = set()
+            for path in paths:
+                path.unlink()
+                directories.update(parent for parent in path.parents if parent.is_relative_to(root / 'indexes/graph')
+                                   and parent != root / 'indexes/graph')
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass  # Unknown or concurrently created files stay in place.
+        return {'applied': apply, 'files': len(paths), 'logical_bytes': logical_bytes}

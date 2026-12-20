@@ -90,6 +90,7 @@ class LocalSourceInboxScanner(LocalSourceInboxScannerPort):
         blocked = set(context.extra.get("excluded_directories", ()))
         patterns = tuple(context.extra.get("exclude_patterns", ()))
         prefixes = tuple(context.extra.get("include_prefixes", ()))
+        source_excluded = context.extra.get("source_excluded")
 
         def recursive_paths():
             # Broad tmp inputs can contain large generated caches. Prune them
@@ -99,6 +100,9 @@ class LocalSourceInboxScanner(LocalSourceInboxScannerPort):
                     directory = Path(folder) / name
                     rel = directory.relative_to(root).as_posix() + "/"
                     excluded = any(fnmatch.fnmatch(rel, pattern) for pattern in patterns)
+                    if source_excluded and directory.is_relative_to(repo) and source_excluded(directory.relative_to(repo).as_posix() + "/"):
+                        dirs.remove(name)
+                        continue
                     keep = any(rel.startswith(prefix) or prefix.startswith(rel) for prefix in prefixes)
                     from pi_platform.core.ingest.repository_source_discovery import is_generated_worktree
                     if directory.is_symlink() or name in blocked or is_generated_worktree(rel) or (excluded and not keep):
@@ -108,6 +112,8 @@ class LocalSourceInboxScanner(LocalSourceInboxScannerPort):
 
         iterator = recursive_paths() if context.recursive else root.glob("*")
         for path in sorted(iterator, key=lambda p: p.relative_to(root).as_posix()):
+            if source_excluded and path.is_relative_to(repo) and source_excluded(path.relative_to(repo).as_posix()):
+                continue
             if not path.is_file():
                 continue
             if (

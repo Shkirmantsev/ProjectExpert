@@ -417,6 +417,25 @@ class RealDoclingConverter:
             pdf.close()
         return tuple(pages)
 
+    def native_page_text(self, source_path, page_numbers):
+        """Read fallback text for selected one-based pages using PDFium."""
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(source_path)
+        try:
+            for number in page_numbers:
+                page = pdf[number - 1]
+                try:
+                    layer = page.get_textpage()
+                    try:
+                        yield number, layer.get_text_range().strip()
+                    finally:
+                        layer.close()
+                finally:
+                    page.close()
+        finally:
+            pdf.close()
+
     def _ensure_converter(self, *, do_ocr=True) -> Any:
         if self._converter is None or getattr(self, "_converter_ocr", do_ocr) != do_ocr:
             from docling.document_converter import DocumentConverter, PdfFormatOption

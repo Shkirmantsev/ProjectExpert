@@ -49,7 +49,7 @@ else ifneq ($(strip $(LLM)),)
 $(error LLM must be 1 to configure/enable, 0 to disable, or omitted to preserve settings)
 endif
 
-.PHONY: help platform-start platform-open platform-embedding-status platform-embedding-benchmark platform-stop platform-status platform-logs platform-pull platform-restart platform-init platform-hydrate platform-materialise platform-models platform-assets platform-model-pull platform-reindex platform-doctor platform-llm-configure platform-llm-status platform-llm-test platform-llm-disable platform-llama-start platform-llama-connect platform-trust-setup platform-gpu-install platform-index-failures eval eval-retrieval eval-chunk-size-sweep invariants metrics-gate
+.PHONY: help platform-start platform-open platform-embedding-status platform-embedding-benchmark platform-stop platform-status platform-logs platform-pull platform-restart platform-init platform-hydrate platform-materialise platform-models platform-assets platform-model-pull platform-reindex platform-doctor platform-llm-configure platform-llm-status platform-llm-test platform-llm-disable platform-llama-start platform-llama-connect platform-trust-setup platform-gpu-install platform-index-failures platform-pause platform-unpause platform-pause-status platform-index-artifacts eval eval-retrieval eval-chunk-size-sweep invariants metrics-gate
 
 help: ## List every command with a one-line description (default; changes nothing)
 ifeq ($(OS),Windows_NT)
@@ -149,6 +149,16 @@ platform-model-pull: ## Explicit developer model pull (disabled for production o
 	$(CLI) models pull "$(MODEL)" --target /repo
 platform-reindex: ## Rebuild the retrieval index for the target repository
 	$(CLI) reindex --target /repo
+platform-pause: ## Pause background indexing after active work checkpoints
+	$(CLI) indexing pause
+platform-unpause: ## Resume background indexing
+	$(CLI) indexing unpause
+platform-pause-status: ## Show whether indexing is paused or draining
+	$(CLI) indexing status
+# The owning application and any separate MCP serving readers must be stopped.
+INDEX_ARTIFACT_APPLY ?= 0
+platform-index-artifacts: ## Plan old index cleanup (stop serving before INDEX_ARTIFACT_APPLY=1)
+	$(COMPOSE) run --rm --no-deps -T production indexing-artifacts --target /repo $(if $(filter 1,$(INDEX_ARTIFACT_APPLY)),--apply)
 platform-index-failures: ## Show the private source-stage report (includes repository file paths)
 	$(COMPOSE) run --rm --no-deps -T production source-failures --target /repo
 platform-doctor: ## Diagnose the deployment runtime and the retrieval configuration

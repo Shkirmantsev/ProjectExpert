@@ -109,6 +109,28 @@ class PdfProductionMappingTests(unittest.TestCase):
         self.assertEqual(len(layers), 7)
         self.assertTrue(all(layers))
 
+    def test_missing_layout_text_falls_back_to_native_page_and_preserves_citation(self):
+        from scripts.generate_pdf_fixtures import build_pdf
+
+        path = Path(self.temp.name) / "native.pdf"
+        path.write_bytes(build_pdf(page_count=1, title="Searchable native PDF fallback"))
+        self.source = Source(id="native", uri=str(path), contentHash="fixture",
+                             family=SourceContentFamily.PDF)
+        converter = RealDoclingConverter()
+        options = []
+
+        def empty_layout(_path, **kwargs):
+            options.append(kwargs)
+            return NS(texts=(), tables=(), pictures=())
+
+        converter.convert = empty_layout
+        result = self.adapter(converter).parse(self.source)
+        chunks = [chunk for section in result.sections for chunk in section.chunks]
+        self.assertEqual(options, [dict(page_range=(1, 1), do_ocr=False)])
+        self.assertTrue(any("Searchable native PDF fallback" in chunk.rawText for chunk in chunks))
+        self.assertTrue(all(chunk.metadata.sourcePath == str(path) and chunk.metadata.page == 1
+                            for chunk in chunks))
+
     def test_tokenizer_cache_copy_is_removed_on_success_and_failure(self):
         import json
         from unittest.mock import patch

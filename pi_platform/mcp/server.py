@@ -363,11 +363,19 @@ def _provenance_summary(
     """Return the citation provenance for the assembled hits."""
 
     citations = getattr(bundle, "citations", ()) or ()
+    metadata_by_chunk = {hit.chunkId: hit.metadata for hit in (getattr(bundle, "hits", ()) or ())}
     out: list[dict[str, Any]] = []
     for citation in citations:
         try:
+            chunk_id = str(getattr(citation, "chunkId", "") or "")
+            meta = metadata_by_chunk.get(chunk_id)
+            location = {}
+            for field in ("page", "line"):
+                value = getattr(meta, field, None)
+                if type(value) is int and value > 0:
+                    location[field] = value
             out.append({
-                "chunkId": str(getattr(citation, "chunkId", "") or ""),
+                "chunkId": chunk_id,
                 "contentHash": str(
                     getattr(citation, "contentHash", "") or "",
                 ),
@@ -377,6 +385,7 @@ def _provenance_summary(
                 "evidenceWeight": float(
                     getattr(citation, "evidenceWeight", 0.0) or 0.0,
                 ),
+                **location,
             })
         except Exception:
             continue

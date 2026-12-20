@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -85,6 +86,30 @@ class PortableProductionTests(unittest.TestCase):
         clone = self.base / 'other-machine'
         git(self.base, 'clone', str(self.root), str(clone))
         return clone
+
+    @unittest.skipUnless(sys.platform == "linux", "managed source leases run in Linux containers")
+    def test_compatible_snapshot_restores_in_managed_workspace_without_git(self):
+        from pi_platform.cli.main import _bootstrap_and_index_target
+
+        self.publish_runtime(self.build())
+        self.publish(self.stage(vectors=True))
+        clone = self.clone()
+        head = git(clone, 'rev-parse', 'HEAD')
+        shutil.rmtree(clone / '.git')
+        managed = clone / '.projectexpert-workspace'
+        managed.mkdir()
+        (managed / 'managed.json').write_text('{"schema_version": 1}', encoding='utf-8')
+        (managed / 'commit.lock').touch()
+        (managed / 'applied-generation.json').write_text(json.dumps({
+            'schema_version': 1, 'generation': 'fixture',
+            'vcs': {'provider': 'git', 'head': head, 'branch': 'main'},
+        }), encoding='utf-8')
+        with patch('pi_platform.adapters.ingest.local_pipeline_driver.LocalPipelineDriver.run_many',
+                   side_effect=AssertionError('Restore ran source parsers')):
+            report = _bootstrap_and_index_target(clone, restore_only=True)
+        self.assertTrue(report['ready'])
+        self.assertEqual(report['new_vectors'], 0)
+        self.assertFalse((clone / '.git').exists())
 
     def test_partial_local_index_exports_only_successful_sources_when_enabled(self):
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import indexing_progress

@@ -131,6 +131,8 @@ class UiHttpServer:
             caller_capability_provider=lambda: getattr(self._admin_capability, 'value', 'viewer'))
         self.admin_routes.settings_changed = self.apply_runtime_settings
         self.refresh_requested = None
+        self.indexing_control = None
+        self.source_exclusion_cache = None
         self.wizard = FirstStartWizard()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -468,6 +470,44 @@ def _build_handler(server: UiHttpServer) -> type[BaseHTTPRequestHandler]:
                     'code': 'admin-capability-required',
                     'details': {'required_capability': 'administrator', 'method': method, 'path': path},
                 })
+                return True
+            if path in ("/api/v1/admin/indexing", "/api/v1/admin/source-exclusions"):
+                if method not in ("GET", "PUT"):
+                    self._send(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Use GET or PUT"})
+                    return True
+                try:
+                    if path.endswith("/indexing"):
+                        controller = server.indexing_control
+                        if controller is None:
+                            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Indexing controls unavailable"})
+                            return True
+                        if method == "GET":
+                            result = controller.indexing_control_status()
+                        else:
+                            if not isinstance(body, dict) or type(body.get("paused")) is not bool:
+                                raise ValueError("Provide a boolean paused setting")
+                            result = controller.set_indexing_paused(body["paused"])
+                    else:
+                        from pi_platform.core.ingest.source_exclusions import (
+                            DEFAULT_SOURCE_MASKS, load_source_masks, save_source_masks,
+                        )
+
+                        cache = server.source_exclusion_cache
+                        if cache is None:
+                            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Source exclusion controls unavailable"})
+                            return True
+                        if method == "GET":
+                            patterns = load_source_masks(cache)
+                        else:
+                            if not isinstance(body, dict):
+                                raise ValueError("Provide a source exclusion settings object")
+                            patterns = save_source_masks(cache, body.get("patterns"))
+                        result = {"patterns": patterns, "defaults": DEFAULT_SOURCE_MASKS}
+                    self._send(HTTPStatus.OK, result)
+                except ValueError as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                except OSError:
+                    self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not access local indexing settings"})
                 return True
             if path == "/api/v1/admin/runtime":
                 from pi_platform.adapters.orchestration.managed_runtime import capabilities

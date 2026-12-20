@@ -219,19 +219,17 @@ def read_project_version(repo_root: Path, *, include_portable: bool = True, cach
     root = Path(repo_root).resolve()
     managed = WorkspaceSyncFence(root).committed()
     head, branch = _project_ref(root, managed)
-    inventory = RepositorySourceDiscovery().discover(root)
+    cache = Path(cache_root) if cache_root else root / ".project-intelligence-cache"
+    inventory = RepositorySourceDiscovery.for_cache(cache).discover(root)
     hashes = {entry.path: entry.content_hash for entry in inventory.entries}
-    hashes['@retrieval-policy'] = retrieval_policy_identity(
-        root, Path(cache_root) if cache_root else root / '.project-intelligence-cache')
+    hashes['@retrieval-policy'] = retrieval_policy_identity(root, cache)
     from pi_platform.core.ingest.source_decoding_policy import AUTOMATIC_DECODING_REVISION
     hashes['@automatic-source-decoding'] = AUTOMATIC_DECODING_REVISION
-    if managed is not None:
-        hashes["@workspace-generation"] = managed["generation"]
     canonical_hashes = canonical_fingerprints(root)
     if not include_portable:
         canonical_hashes.pop("project-knowledge/manifests/portable-v2.json", None)
     hashes.update(canonical_hashes)
-    policy_path = (Path(cache_root) if cache_root else root / '.project-intelligence-cache') / 'config/source-encodings.json'
+    policy_path = cache / 'config/source-encodings.json'
     if policy_path.is_file():
         # Invalid oversized settings still change identity without an unbounded read.
         with policy_path.open('rb') as stream:
@@ -282,7 +280,8 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                  poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
                  on_error: Callable[[Exception], None] | None = None,
                  state_reader: Callable[[], ProjectVersionState] | None = None,
-                 cache_root: Path | None = None, debounce_seconds: int = 0) -> None:
+                 cache_root: Path | None = None, debounce_seconds: int = 0,
+                 on_unchanged: Callable[[ProjectVersionState], None] | None = None) -> None:
         if not MIN_POLL_INTERVAL_SECONDS <= poll_interval_seconds <= MAX_POLL_INTERVAL_SECONDS:
             raise ValueError("poll_interval_seconds must be between 2 and 5")
         if not 0 <= debounce_seconds <= 60:
@@ -295,6 +294,9 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
         self._read = state_reader or (lambda: read_project_version(repo_root, cache_root=cache_root))
         self._previous: ProjectVersionState | None = None
         self._failure_path = (Path(cache_root) if cache_root else Path(repo_root) / '.project-intelligence-cache') / 'index-retry.json'
+        self._pause_path = self._failure_path.parent / 'config' / 'indexing-paused.json'
+        self._paused = self._pause_path.is_file()
+        self._on_unchanged = on_unchanged
         self._failure = None
         self._recovery_probe = None
         self._next_probe = 0.0
@@ -319,11 +321,37 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
         self.refresh_cancelled = threading.Event()
         self._thread: threading.Thread | None = None
 
+    def indexing_control_status(self):
+        with self._request_lock:
+            return self._control_status()
+
+    def _control_status(self):
+        return {'paused': self._paused, 'draining': self._paused and self._tick_lock.locked()}
+
+    def set_indexing_paused(self, paused):
+        from pi_platform.core.runtime.runtime_checkpoint import atomic_json
+
+        with self._request_lock:
+            if paused and not self._paused:
+                atomic_json(self._pause_path, {'schema_version': 1})
+                self._paused = True
+                self.refresh_cancelled.set()
+            elif not paused and self._paused:
+                self._pause_path.unlink(missing_ok=True)
+                self._paused = False
+                # A cancelled candidate must be retried even if its inputs
+                # reverted to the last published fingerprint while paused.
+                self._requested.set()
+            return self._control_status()
+
     def poll_once(self) -> HeadChange | None:
         with self._tick_lock:
+            with self._request_lock:
+                if self._paused or self._restore_requests:
+                    return None
             current = self._read()
             with self._request_lock:
-                if self._restore_requests:
+                if self._paused or self._restore_requests:
                     return None
                 self.refresh_cancelled.clear()
                 manual = self._requested.is_set()
@@ -342,6 +370,8 @@ class PollingProjectVersionMonitor(ProjectVersionMonitor):
                     return None
             if current == previous and not (self._failure and self._failure.get("candidate") == candidate):
                 self._pending_edit = None
+                if self._on_unchanged is not None:
+                    self._on_unchanged(current)
                 return None
             # Coalesce bursts of edits with a hard upper bound. Initial
             # startup, ref changes, and explicit Reindex remain immediate.
