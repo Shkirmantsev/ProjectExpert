@@ -22,6 +22,8 @@ function global:docker {
         return '0.0.0.0:9123'
     }
     if ($global:PoolFixture -and $commandLine -match 'inference benchmark') {
+        # This scenario expects CUDA to be primary. Give it a clear lead.
+        if ($commandLine -match 'compose.cuda.yaml') { return '{"median_ms":5}' }
         return '{"median_ms":10}'
     }
     if ($global:PoolFixture -and $commandLine -match 'inference plan') {

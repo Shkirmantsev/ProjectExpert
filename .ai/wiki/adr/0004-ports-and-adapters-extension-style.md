@@ -39,6 +39,14 @@ The default deployable remains one process; one optional UI/runtime
 sidecar is allowed. Microservice-style splitting is explicitly
 rejected for the core.
 
+## Optional third-party plugin isolation
+
+Deployments may run a third-party plugin in an externally managed sidecar
+or OS sandbox and connect it through a stable extension interface. The
+plugin's capabilities are still governed by the platform policy. Built-in
+features run in the default process without an isolation service. This
+decision does not require ProjectExpert to provision the sandbox.
+
 ## Alternatives considered
 
 - Microservices-style splitting. Rejected because it would force the

@@ -384,12 +384,13 @@ _BREAKS: list[tuple[str, Callable[[], object], Callable[[], None], str]] = [
     ),
     (
         "I51",
-        lambda: _multi_file_break([
-            ".ai/wiki/adr/0017-phase-8-enterprise-security-boundary.md",
-            "docs/SECURITY.md",
-        ]),
+        lambda: _file_break(
+            "Optional third-party plugin isolation",
+            REPO / ".ai/wiki/adr/0004-ports-and-adapters-extension-style.md",
+            remove=True,
+        ),
         lambda: None,
-        "isolation docs removed",
+        "optional plugin isolation heading removed from ADR 0004",
     ),
     (
         "I52",

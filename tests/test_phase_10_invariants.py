@@ -713,22 +713,17 @@ def _i50():  # High-impact operations may require explicit operator approval.
 
 
 def _i51():  # Third-party plugins may be isolated in a sidecar/sandbox without forcing that complexity on built-in features.
-    # An ADR or doc must record the optional isolation surface; the
-    # option must not leak into the default build.
-    candidates = [
-        Path(".ai/wiki/adr/0017-phase-8-enterprise-security-boundary.md"),
-        Path("docs/SECURITY.md"),
-    ]
-    hits = [str(p) for p in candidates if p.exists()]
-    if not hits:
-        return False, "no isolation-mode ADR or security doc"
-    # The doc must mention "sidecar" or "sandbox" so the option is
-    # documented, not just mentioned in passing.
-    text = "\n".join(Path(p).read_text(encoding="utf-8", errors="ignore")
-                     for p in candidates if p.exists())
-    if not ("sidecar" in text.lower() or "sandbox" in text.lower()):
-        return False, "isolation doc does not mention sidecar/sandbox"
-    return True, f"isolation modes documented in: {hits[0]}."
+    # Verify the tracked product ADR, independent of the local development harness.
+    adr = Path(".ai/wiki/adr/0004-ports-and-adapters-extension-style.md")
+    if not adr.is_file():
+        return False, "extension-style ADR missing"
+    _, heading, text = adr.read_text(encoding="utf-8").partition(
+        "## Optional third-party plugin isolation")
+    section = text.split("\n## ", 1)[0].lower()
+    if not heading or not all(term in section for term in
+                              ("third-party plugin", "sidecar", "sandbox", "built-in", "default process")):
+        return False, "extension-style ADR does not describe the optional plugin isolation boundary"
+    return True, f"optional plugin isolation documented in: {adr}."
 
 
 def _i52():  # The application remains a modular core with a micro-kernel extension surface, not a fleet of microservices.

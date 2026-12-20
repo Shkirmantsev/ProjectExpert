@@ -8,7 +8,7 @@ foreach ($name in @('PI_ACCELERATOR','PI_EMBEDDING_MODEL','PI_WORKSPACE_MODE','P
 }
 $global:cudaCalls = New-Object System.Collections.Generic.List[string]
 $global:probeFails = $false
-$global:gpuSlower = $false
+$global:gpuMedian = 5
 $global:nativeCalls = 0
 $global:vulkanWorkerCalls = 0
 $global:cudaStartFails = $false
@@ -31,11 +31,11 @@ function global:docker {
     } elseif ($call -match 'inference plan') {
         $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($args[-1])) | ConvertFrom-Json
         $backend = 'cuda'
-        if ($request.measurements -and $global:gpuSlower) { $backend = 'cpu' }
+        if ($request.measurements -and $global:gpuMedian -gt 10) { $backend = 'cpu' }
         @{ok=$true;backend=$backend;device='CUDA1';fit_target_mib=192} | ConvertTo-Json
     } elseif ($call -match 'inference benchmark') {
         $median = 10
-        if ($call -match 'compose.cuda.yaml') { $median = 5; if ($global:gpuSlower) { $median = 20 } }
+        if ($call -match 'compose.cuda.yaml') { $median = $global:gpuMedian }
         @{median_ms=$median} | ConvertTo-Json
     } elseif ($call -match 'ps --status running -q production' -and $global:runningProduction) {
         'b' * 64
@@ -98,7 +98,15 @@ $global:nativeCalls++
     $pool = (Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json).documentPool
     if ($pool.vulkan -or -not $pool.cpu -or $pool.cuda -ne 'primary') { throw 'An unreachable Vulkan route survived preflight' }
     $global:rejectVulkan = $false
-    $global:gpuSlower = $true
+    $global:gpuMedian = 9.5
+    $global:runningProduction = $false
+    & (Join-Path $temp 'compose.ps1') up -d
+    $plan = Get-Content (Join-Path $temp 'accelerator/plan.json') -Raw | ConvertFrom-Json
+    if ($plan.backend -ne 'cpu' -or $plan.documentPool.cuda -ne 'http://embedding-cuda:8769' -or
+        $plan.rejections.reason_code -notcontains 'uncertain_speedup') {
+        throw 'A near tie must keep the CPU primary and the qualified CUDA document route'
+    }
+    $global:gpuMedian = 20
     $global:cudaCalls.Clear()
     $global:runningProduction = $false
     & (Join-Path $temp 'compose.ps1') up -d
@@ -149,6 +157,6 @@ $global:nativeCalls++
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     Remove-Item Function:docker,Function:nvidia-smi -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Variable -Name cudaCalls,probeFails,gpuSlower,nativeCalls,vulkanWorkerCalls,childDevice,cudaStartFails,runningProduction,rejectVulkan -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name cudaCalls,probeFails,gpuMedian,nativeCalls,vulkanWorkerCalls,childDevice,cudaStartFails,runningProduction,rejectVulkan -Scope Global -ErrorAction SilentlyContinue
 }
 $global:LASTEXITCODE = 0
