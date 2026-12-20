@@ -117,6 +117,6 @@ the `inputs` argument of `project.wiki_read_page` reports.
 - [README](../README.md) — quick start and capability matrix.
 - [User guide](USER_GUIDE.md) — connecting tools and first queries.
 - [Architecture](ARCHITECTURE.md) — where research fits in the data process.
-- [Configuration](CONFIGURATION.md) — settings and precedence.
+- [Configuration](PRODUCTION_INSTALL.md) — settings and precedence.
 - [Production install](PRODUCTION_INSTALL.md) — installation and upgrades.
-- [Troubleshooting](TROUBLESHOOTING.md) — missing evidence and readiness.
+- [Troubleshooting](PRODUCTION_SOURCE_RECOVERY.md) — missing evidence and readiness.

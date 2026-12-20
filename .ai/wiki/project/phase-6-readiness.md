@@ -68,7 +68,7 @@ contracts, not evidence of runtime success.
 
 ## Next iteration
 
-Use the [implementation prompt](../../../docs/handoff/phase-6-implementation-prompt.md)
+Use the local phase 6 implementation prompt
 and [implementation tasks](../../../openspec/changes/archive/2026-10-07-implement-phase-6-agent-integration/tasks.md).
 Keep preparation/review task completion separate from Phase 6 implementation
 completion. Record actual checks as PASS, FAIL or NOT RUN; prerequisites are

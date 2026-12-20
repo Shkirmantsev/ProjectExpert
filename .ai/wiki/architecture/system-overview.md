@@ -108,7 +108,7 @@ and from [`architecture/platform-overview`](platform-overview.md).
 - [`openspec/changes/plan-v0-8-platform-architecture/tasks.md`](../../../openspec/changes/plan-v0-8-platform-architecture/tasks.md)
 - [`openspec/changes/archive/2026-10-04-implement-phase-1-foundation/design.md`](../../../openspec/changes/archive/2026-10-04-implement-phase-1-foundation/design.md)
 - [`tests/test_platform_phase1.py`](../../../tests/test_platform_phase1.py)
-- [`AGENTS.md`](../../../AGENTS.md)
+- Local `AGENTS.md` development agent contract
 - [`openspec/CURRENT.md`](../../../openspec/CURRENT.md)
 
 ## Phase 2 ingestion

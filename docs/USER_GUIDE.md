@@ -1,7 +1,7 @@
 # User guide
 
 [Project home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Dependency research](DEPENDENCY_RESEARCH.md) · [Configuration](CONFIGURATION.md)
+[Dependency research](DEPENDENCY_RESEARCH.md) · [Configuration](PRODUCTION_INSTALL.md)
 
 This page covers day-to-day use: which interface to open, where to connect,
 how requests are authorized and which questions to ask first.
@@ -70,7 +70,7 @@ Configure an MCP client against `http://localhost:8765/mcp` using the
 Streamable HTTP transport. `GET` returns `405`; `initialize` and `tools/list`
 use `POST`. This endpoint is the product's own MCP server — it is not the
 harness project-context MCP described in the
-[configuration reference](CONFIGURATION.md).
+[configuration reference](PRODUCTION_INSTALL.md).
 
 Useful tool groups:
 
@@ -132,8 +132,8 @@ configuration — never in this repository or the exported kit.
 4. Save a verified finding with `project.wiki_write_page` (passing the
    `expected_revision` you read) so the next session starts from curated
    knowledge; the page becomes searchable after the next project refresh.
-5. When something fails, go to [troubleshooting](TROUBLESHOOTING.md); for
-   settings and precedence see [configuration](CONFIGURATION.md).
+5. When something fails, go to [troubleshooting](PRODUCTION_SOURCE_RECOVERY.md); for
+   settings and precedence see [configuration](PRODUCTION_INSTALL.md).
 
 ## Detailed capability limits
 
@@ -159,5 +159,5 @@ Language-by-language examples, provenance and Wiki reuse are in
 - [Dependency research](DEPENDENCY_RESEARCH.md) — language support and limits.
 - [Production install](PRODUCTION_INSTALL.md) — prerequisites, upgrades, rollback.
 - [Deployment kit reference](../distribution/deployment/README.md) — exported kit commands.
-- [Troubleshooting](TROUBLESHOOTING.md) — readiness, ports and missing evidence.
+- [Troubleshooting](PRODUCTION_SOURCE_RECOVERY.md) — readiness, ports and missing evidence.
 - [Documentation map](README.md) — contributor and harness material.

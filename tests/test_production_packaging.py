@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import sync_skills
 
 
 class ProductionPackagingTests(unittest.TestCase):
@@ -67,18 +66,6 @@ class ProductionPackagingTests(unittest.TestCase):
         for name in ("distribution/skills/project-intelligence", "distribution/okf-profile"):
             self.assertIn(name, data)
 
-    def test_codex_inventory_contains_nested_catalog_and_integration_skills(self):
-        with tempfile.TemporaryDirectory() as raw:
-            source = Path(raw)
-            for name in (*sync_skills.CORE_SKILL_NAMES, "catalog/optional", "openspec-propose"):
-                skill = source / name
-                skill.mkdir(parents=True)
-                (skill / "SKILL.md").write_text("test skill")
-            with patch.object(sync_skills, "SOURCE", source):
-                names = {path.relative_to(source).as_posix() for path in sync_skills.codex_skills()}
-            self.assertEqual(len(names), 6)
-            self.assertIn("catalog/optional", names)
-            self.assertIn("openspec-propose", names)
 
 
 

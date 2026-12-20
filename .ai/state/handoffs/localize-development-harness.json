@@ -1,0 +1,68 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Preserve OpenSpec skills, documentation, architecture, ADRs and state history"
+  ],
+  "decisions": [
+    "Retain product model implementations; keep development-agent models and routing local."
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Kept product Wiki, glossary, architecture, ADRs, OpenSpec assets and session history tracked; excluded development-only tools and notes while preserving local copies."
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "Push the committed branch and review hosted Linux and Windows CI.",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-20T18:19:27+00:00",
+    "id": "localize-development-harness",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-20T18:45:15+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Development-only harness files excluded from Git without deleting local copies; product and required retained artifacts remain tracked; checks validate release checkout"
+    ],
+    "goal": "Keep ProjectExpert development harness local while preserving product and OpenSpec architecture state history in Git",
+    "openspec_change": "localize-development-harness",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Full local harness check passed. Clean-checkout regression passed 2173 tests with 22 skips before final Wiki restoration; 21 focused checks, Wiki validation, OpenSpec strict validation and artifact-manifest verification passed after restoration. All 279 files selected for untracking remain local and ignored."
+    ],
+    "pending": []
+  },
+  "working_set": [
+    {
+      "path": ".github/workflows/verify.yml",
+      "sha256": "be42387c46210f4674a28b03132db93ac5f1e2d7c336dc5591c54f4c803ac592"
+    },
+    {
+      "path": ".gitignore",
+      "sha256": "852f025c0078f8096cb08ca3416d5105183d3ea2049813bc469a3da942833b57"
+    },
+    {
+      "path": "Makefile",
+      "sha256": "bce9acfba07f1b486b2dbde948b54b329630ab99734495993870fad78fc93eb5"
+    },
+    {
+      "path": "README.md",
+      "sha256": "25c7d00ddc7e3ca6250cea349cc0774613dbd9c9613c745331741887c67a850b"
+    }
+  ]
+}

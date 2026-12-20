@@ -7,9 +7,10 @@ and implementation explicitly. Proposed changes are excluded from this view.
 
 ## Framework-provided capabilities
 
-The development harness (see `AGENTS.md` and `docs/README.md`) ships with the
-following accepted capabilities. They document the harness contract, not the
-project product.
+The following accepted capabilities describe the local development harness.
+The release repository no longer includes the harness implementation. Its
+accepted specifications have not yet been reconciled with that distribution
+change, which is tracked in the active change documentation.
 
 | Accepted capability | Canonical requirements |
 |---|---|

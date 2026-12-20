@@ -133,7 +133,7 @@ shown separately in the diagram above.
 - [README](../README.md) — quick start, capabilities and limits.
 - [User guide](USER_GUIDE.md) — interfaces, ports and first queries.
 - [Dependency research](DEPENDENCY_RESEARCH.md) — ecosystem support and provenance.
-- [Configuration](CONFIGURATION.md) — settings and precedence.
+- [Configuration](PRODUCTION_INSTALL.md) — settings and precedence.
 - [Production install](PRODUCTION_INSTALL.md) — platform matrix and upgrades.
 - [Deployment kit reference](../distribution/deployment/README.md) — exported kit operations.
 - [Documentation map](README.md) — contributor and harness material.

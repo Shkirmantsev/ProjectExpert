@@ -1,6 +1,7 @@
 """Keep documentation discoverable from the project entry point."""
 from pathlib import Path
 import re
+import subprocess
 import unittest
 from urllib.parse import unquote
 
@@ -29,12 +30,15 @@ class DocumentationNavigationTests(unittest.TestCase):
                     target = target / 'README.md'
                 if target.is_file() and target.suffix == '.md' and target.is_relative_to(ROOT):
                     pending.append(target)
-        missing = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'docs').rglob('*.md') if p not in seen)
+        result = subprocess.run(['git', 'ls-files', '-z', '--', 'docs'], cwd=ROOT,
+                                check=True, capture_output=True)
+        tracked = (ROOT / name.decode('utf-8') for name in result.stdout.split(b'\0') if name)
+        missing = sorted(str(p.relative_to(ROOT)) for p in tracked if p.suffix == '.md' and p not in seen)
         self.assertEqual([], missing, 'Documentation pages need an incoming navigation link')
 
     def test_navigation_entry_points_have_valid_targets(self):
-        for name in ('README.md', 'AGENTS.md', 'docs/README.md', 'docs/PROJECT_STRUCTURE.md',
-                     'docs/conventions/README.md', 'openspec/README.md', '.ai/wiki/INDEX.md'):
+        for name in ('README.md', 'docs/README.md',
+                     'docs/conventions/README.md', 'openspec/README.md'):
             for target in local_links(ROOT / name):
                 with self.subTest(source=name, target=target):
                     self.assertTrue(target.exists())

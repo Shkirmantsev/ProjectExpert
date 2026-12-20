@@ -334,7 +334,6 @@ class DeploymentHelpTests(unittest.TestCase):
             return result.stdout
 
         run('make help')
-        run('make wiki-init')
         help_output = run('make -C distribution/deployment help')
         targets = re.findall(r'(?m)^\s+make\s+([\w.-]+)\s+\S', help_output)
         self.assertIn('platform-start', targets)
