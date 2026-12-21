@@ -61,6 +61,7 @@ DEFAULT_INCLUDE_PATTERNS: tuple[str, ...] = (
     # Documentation
     "*.md", "*.rst", "*.adoc", "*.txt", "*.html", "*.htm", "*.pdf", "*.docx", "*.pptx", "*.xlsx", "*.doc", "*.ppt", "*.xls",
     "*.xml", "*.yaml", "*.yml", "*.json", "*.proto", "*.graphql", "*.sql",
+    "*.log", "*.LOG", "*.log.*", "*.LOG.*",
     "*.png", "*.jpg", "*.jpeg", "*.webp",
     # OpenSpec and project knowledge
     "openspec/**", "docs/**", "requirements/**",
@@ -86,6 +87,8 @@ DEFAULT_EXCLUDE_PATTERNS: tuple[str, ...] = (
     "project-knowledge/chunks/**", "project-knowledge/graph/**",
     "project-knowledge/objects/**", "project-knowledge/manifests/**",
     "project-knowledge/sources/**", "project-knowledge/vectors/**",
+    # Local-only credentials reported on managed Windows workspaces.
+    ".dev_db_dump_*", "*.pem", "*.key", "*.p12", "*.pfx",
     # Local scratch
     "tmp/local/**", "*.pyc", "*.class", "*.o", "*.so",
 )
@@ -269,13 +272,28 @@ class RepositorySourceDiscovery:
         *,
         include_patterns: Sequence[str] = DEFAULT_INCLUDE_PATTERNS,
         exclude_patterns: Sequence[str] = DEFAULT_EXCLUDE_PATTERNS,
+        source_masks: Sequence[str] | None = None,
+        cache_root: Path | None = None,
         parser_version: str = DEFAULT_PARSER_VERSION,
         max_file_bytes: int = 5 * 1024 * 1024,
     ) -> None:
+        from .source_exclusions import DEFAULT_SOURCE_MASKS
+
+        self._source_masks = DEFAULT_SOURCE_MASKS if source_masks is None else tuple(source_masks)
+        self._cache_root = Path(cache_root).resolve() if cache_root is not None else None
         self._include = tuple(include_patterns)
         self._exclude = tuple(exclude_patterns)
         self._parser_version = parser_version
         self._max_file_bytes = int(max_file_bytes)
+
+    @classmethod
+    def for_cache(cls, cache_root):
+        from .source_exclusions import load_source_masks
+
+        return cls(source_masks=load_source_masks(cache_root), cache_root=cache_root)
+
+    def _matches_source_mask(self, path):
+        return any(self._match(path, mask) for mask in self._source_masks)
 
     @property
     def include_patterns(self) -> tuple[str, ...]:
@@ -283,7 +301,7 @@ class RepositorySourceDiscovery:
 
     @property
     def exclude_patterns(self) -> tuple[str, ...]:
-        return self._exclude
+        return self._exclude + self._source_masks
 
     @property
     def parser_version(self) -> str:
@@ -299,8 +317,14 @@ class RepositorySourceDiscovery:
             raise RepositorySourceDiscoveryError(
                 f"repository root {repo_root!r} is not a directory"
             )
-        inbox, inbox_sources = self.discover_inbox(repo_root)
-        tmp_sources = self.discover_tmp(repo_root)
+        def operator_excluded(relative):
+            path = repo_root / relative
+            return (self._cache_root is not None and path.is_relative_to(self._cache_root)
+                    or self._matches_source_mask(relative)
+                    or self._match(relative, ".dev_db_dump_*"))
+
+        inbox, inbox_sources = self.discover_inbox(repo_root, excluded=operator_excluded)
+        tmp_sources = self.discover_tmp(repo_root, excluded=operator_excluded)
         tracked_tmp = set()
         git_visible = None
         ignored_mirror = set()
@@ -336,7 +360,7 @@ class RepositorySourceDiscovery:
                 rel = self._relative_posix(
                     repo_root, Path(dirpath) / d,
                 )
-                if (Path(dirpath) / d == inbox
+                if (Path(dirpath) / d in (inbox, self._cache_root)
                         or self._is_excluded(rel + "/") or self._is_excluded(d + "/")):
                     dirnames.remove(d)
             for filename in filenames:
@@ -394,7 +418,7 @@ class RepositorySourceDiscovery:
         )
 
     @staticmethod
-    def discover_tmp(repo_root):
+    def discover_tmp(repo_root, *, excluded=None):
         """Private target tmp documents; generated local runtime is not input."""
         from pi_platform.core.ingest.config import load_ingest_config
         from pi_platform.core.ingest.local_source_inbox_scanner import LocalSourceInboxScanner
@@ -407,13 +431,13 @@ class RepositorySourceDiscovery:
         maximum = config.get("sources", {}).get("localInbox", {}).get("maxSourceBytes", 256 * 1024 * 1024)
         return LocalSourceInboxScanner().scan(LocalSourceInboxContext(
             project_root=root,
-            extra={"repository_root": repo_root, "max_source_bytes": maximum,
+            extra={"repository_root": repo_root, "source_excluded": excluded, "max_source_bytes": maximum,
                    "exclude_patterns": ("local/**",), "include_prefixes": ("local/source/",),
                    "excluded_directories": LOCAL_INPUT_EXCLUDED_DIRECTORIES},
         )).registered_sources
 
     @staticmethod
-    def discover_inbox(repo_root):
+    def discover_inbox(repo_root, *, excluded=None):
         from pi_platform.core.ingest.config import load_ingest_config
         from pi_platform.core.ingest.local_source_inbox_scanner import LocalSourceInboxScanner
         from pi_platform.ports.ingest.local_source_inbox_scanner import LocalSourceInboxContext
@@ -431,7 +455,7 @@ class RepositorySourceDiscovery:
             return inbox, ()
         return inbox, LocalSourceInboxScanner().scan(LocalSourceInboxContext(
             project_root=inbox, override_map=inbox_config.get("policies", {}),
-            extra={"repository_root": repo_root,
+            extra={"repository_root": repo_root, "source_excluded": excluded,
                    "excluded_directories": LOCAL_INPUT_EXCLUDED_DIRECTORIES,
                    "max_source_bytes": inbox_config.get("maxSourceBytes", 256 * 1024 * 1024)},
         )).registered_sources
@@ -548,7 +572,7 @@ class RepositorySourceDiscovery:
         )
 
     def _is_excluded(self, rel_posix: str) -> bool:
-        if is_generated_worktree(rel_posix):
+        if is_generated_worktree(rel_posix) or self._matches_source_mask(rel_posix):
             return True
         return any(
             self._match(rel_posix, pattern)
@@ -564,7 +588,8 @@ class RepositorySourceDiscovery:
             # means ``openspec/**`` matches ``openspec/x`` and
             # ``openspec/foo/bar``. The wildcard ``**`` is the
             # standard convention we honour.
-            return fnmatch.fnmatch(rel_posix, pattern)
+            return fnmatch.fnmatch(rel_posix, pattern) or (
+                pattern.startswith("**/") and RepositorySourceDiscovery._match(rel_posix, pattern[3:]))
         return fnmatch.fnmatch(
             os.path.basename(rel_posix), pattern,
         )

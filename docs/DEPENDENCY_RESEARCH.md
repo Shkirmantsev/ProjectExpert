@@ -84,6 +84,11 @@ disassembly or a reconstruction.
 
 ## Wiki reuse
 
+Load `skill://project-intelligence-research/SKILL.md` over MCP to trace a
+finding to a project file or dependency excerpt. Use the
+[Wiki maintenance skill](../distribution/skills/project-intelligence-wiki/SKILL.md)
+when adding that finding to the target project's knowledge.
+
 Verified findings belong in the curated Wiki so the next session starts with
 them instead of repeating the research:
 
@@ -117,6 +122,6 @@ the `inputs` argument of `project.wiki_read_page` reports.
 - [README](../README.md) — quick start and capability matrix.
 - [User guide](USER_GUIDE.md) — connecting tools and first queries.
 - [Architecture](ARCHITECTURE.md) — where research fits in the data process.
-- [Configuration](CONFIGURATION.md) — settings and precedence.
+- [Configuration](PRODUCTION_INSTALL.md) — settings and precedence.
 - [Production install](PRODUCTION_INSTALL.md) — installation and upgrades.
-- [Troubleshooting](TROUBLESHOOTING.md) — missing evidence and readiness.
+- [Troubleshooting](PRODUCTION_SOURCE_RECOVERY.md) — missing evidence and readiness.

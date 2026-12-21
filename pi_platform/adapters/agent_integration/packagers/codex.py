@@ -71,6 +71,7 @@ class ReleaseInputSet:
     permissions: Mapping[str, object] = None
     network_requirements: Mapping[str, object] = None
     agent_adapters: Mapping[str, str] = None
+    server_license: str | None = None
 
     def __post_init__(self) -> None:
         if not self.skill_sha256:
@@ -218,7 +219,7 @@ class CodexPluginPackager:
                 "skillSha256": release.skill_sha256,
                 "serverVersion": release.server_version,
                 "mcpApiRange": release.mcp_api_range,
-                "license": release.license,
+                "license": release.server_license or release.license,
             },
             "sourceRepository": release.source_repository,
             "permissions": dict(release.permissions or {}),

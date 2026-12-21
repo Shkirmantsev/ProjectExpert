@@ -67,7 +67,7 @@ function formatResult(targetId, result) {
   if (targetId === 'knowledge-sync-result' && result && typeof result === 'object') {
     var report = result.result || result;
     if (report.state === 'requires-reindex') {
-      return 'The Git snapshot cannot restore a complete index. Use Update local index to process missing data.' +
+      return 'The local snapshot cannot restore a complete index. Use Update local index to process missing data.' +
         (report.searchReady ? ' Your current search is still available.' : '');
     }
     if (report.state === 'portable-restored') {
@@ -282,10 +282,13 @@ document.addEventListener("DOMContentLoaded", function () {
       var stage = (progress.stages || []).find(function (item) { return item.stage === progress.active_stage; });
       if (progress.state === 'running' && stage) {
         var lanes = stage.stage === 'embedding' ? progress.embedding_lanes : null;
+        var pdf = stage.stage === 'sources' ? progress.pdf_admission : null;
         return (labels[stage.stage] || 'Building the index') +
           (stage.total_items ? ' · ' + stage.completed_items + ' / ' + stage.total_items : '') +
           (lanes && lanes.media_total ? ' · Images ' + lanes.media_completed + ' / ' + lanes.media_total +
             (lanes.image_eta_seconds === null ? '' : ' · about ' + Math.ceil(lanes.image_eta_seconds / 60) + ' min remaining for images') : '') +
+          (pdf ? ' · PDF workers ' + pdf.pdf_workers + ' × ' + pdf.pdf_threads_per_worker +
+            (pdf.pdf_memory_limited ? ' (memory limited)' : '') : '') +
           (sourceStage && sourceStage.failed_items ? ' · ' + sourceStage.failed_items + ' source errors' : '');
       }
       return progress.state === 'published' ? 'Finalizing the index and checking Git export…' : 'Preparing the workspace for indexing…';
@@ -301,7 +304,83 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById('bootstrap-status').setAttribute('data-attention', String(attention));
   }
 
+  function refreshEmbeddingRetryStatus() {
+    var output = document.getElementById('embedding-retry-status');
+    if (!output) { return; }
+    call('GET', API + '/admin/knowledge/status').then(function (status) {
+      var retry = status.indexRetry;
+      output.hidden = !retry || retry.kind !== 'embedding-endpoint';
+      if (output.hidden) { return; }
+      show(output.id, 'Embedding endpoint · ' + retry.operation + ' · ' + retry.reason +
+        ' · attempt ' + retry.attempts +
+        (retry.retry_at ? ' · next retry ' + new Date(retry.retry_at * 1000).toLocaleTimeString() :
+          ' · verify the runtime, then choose Reindex'));
+    }).catch(function () { output.hidden = true; });
+  }
+
+  var pauseButton = document.getElementById('index-pause-button');
+  var indexingControl;
+  var pauseSubmitting = false;
+  function showIndexingControl(state) {
+    indexingControl = state;
+    pauseButton.disabled = pauseSubmitting;
+    pauseButton.textContent = state.paused ? 'Unpause' : 'Pause';
+    show('index-pause-status', state.draining ? 'Pausing after active work reaches a checkpoint…' :
+      state.paused ? 'Background indexing is paused.' : '');
+  }
+  function refreshIndexingControl() {
+    if (!pauseSubmitting) {
+      call('GET', API + '/admin/indexing').then(function (state) {
+        if (!pauseSubmitting) { showIndexingControl(state); }
+      }).catch(function () { pauseButton.disabled = true; });
+    }
+  }
+  pauseButton.addEventListener('click', function () {
+    if (!indexingControl || pauseSubmitting) { return; }
+    pauseSubmitting = pauseButton.disabled = true;
+    call('PUT', API + '/admin/indexing', {paused: !indexingControl.paused}).then(function (state) {
+      pauseSubmitting = false;
+      showIndexingControl(state);
+    }).catch(function (error) {
+      pauseSubmitting = pauseButton.disabled = false;
+      show('index-pause-status', error.message);
+    });
+  });
+  var masks = document.getElementById('source-exclusion-masks');
+  var saveMasks = document.getElementById('source-exclusions-save');
+  var resetMasks = document.getElementById('source-exclusions-reset');
+  var defaultMasks = [];
+  reloadProtected.push(function () {
+    refreshIndexingControl();
+    call('GET', API + '/admin/source-exclusions').then(function (state) {
+      masks.value = state.patterns.join('\n');
+      defaultMasks = state.defaults;
+      saveMasks.disabled = resetMasks.disabled = false;
+    }).catch(function (error) {
+      saveMasks.disabled = resetMasks.disabled = true;
+      show('source-exclusions-status', error.message);
+    });
+  });
+  resetMasks.addEventListener('click', function () { masks.value = defaultMasks.join('\n'); });
+  document.getElementById('source-exclusions-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    saveMasks.disabled = true;
+    call('PUT', API + '/admin/source-exclusions', {
+      patterns: masks.value.split(/\r?\n/).map(function (mask) { return mask.trim(); }).filter(Boolean)
+    }).then(function (state) {
+      masks.value = state.patterns.join('\n');
+      show('source-exclusions-status', 'Saved. The next index update applies these masks.');
+    }).catch(function (error) {
+      show('source-exclusions-status', error.message);
+    }).finally(function () { saveMasks.disabled = false; });
+  });
+
   function refreshBootstrapStatus() {
+    var restoreButton = document.getElementById('knowledge-restore-button');
+    if (restoreButton && restoreButton.getClientRects().length) {
+      refreshEmbeddingRetryStatus();
+      refreshIndexingControl();
+    }
     call("GET", API + "/indexing-status").then(function (status) {
       renderIndexStatus(status);
       var retrieval = status.indexes && status.indexes.retrieval;
@@ -443,7 +522,8 @@ document.addEventListener("DOMContentLoaded", function () {
   if (document.getElementById('knowledge-export-button')) {
     reloadProtected.push(loadKnowledgeSettings);
     document.getElementById('knowledge-restore-button').addEventListener('click', function () {
-      knowledgeAction('restore');
+      var interrupt = window.confirm('Interrupt active indexing if needed to restore the saved index? Choose Cancel to let indexing finish first.');
+      knowledgeAction('restore', {interrupt: interrupt});
     });
     document.getElementById('knowledge-export-button').addEventListener('click', function () {
       knowledgeAction('export');

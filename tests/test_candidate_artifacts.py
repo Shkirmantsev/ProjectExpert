@@ -90,6 +90,21 @@ class CandidateArtifactTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), old_bytes)
         self.assertFalse(list(self.root.glob('*.ready.tmp')))
 
+    def test_graph_shares_unchanged_shards_between_generations(self):
+        old = LocalShardedGraph(self.root / 'old')
+        new = LocalShardedGraph(self.root / 'new')
+        stable = Entity('a', 'Component', 'Billing')
+        build_graph_shards(old, (stable, Entity('b', 'Component', 'Ledger')), ())
+        build_graph_shards(new, (stable, Entity('b', 'Component', 'Payments')), (), previous_root=old.root)
+        previous = old._shard_path_for_entity('nodes', 'a')
+        updated = new._shard_path_for_entity('nodes', 'a')
+        self.assertTrue(previous.samefile(updated))
+        self.assertEqual(old.get_entity('b').label, 'Ledger')
+        self.assertEqual(new.get_entity('b').label, 'Payments')
+        new.upsert_entity(Entity('a', 'Component', 'Invoices'))
+        self.assertEqual(old.get_entity('a').label, 'Billing')
+        self.assertEqual(new.get_entity('a').label, 'Invoices')
+
     def test_graph_reuses_shards_and_repairs_interruption(self):
         graph = LocalShardedGraph(self.root / 'graph')
         entities = [Entity('a', 'Component', 'Billing'), Entity('b', 'Component', 'Ledger')]

@@ -355,6 +355,9 @@ class SemanticIndexService:
 
         def embed(group):
             nonlocal budget
+            if cancellation is not None and cancellation.is_cancelled():
+                from concurrent.futures import CancelledError
+                raise CancelledError()
             try:
                 if document_embed is None:
                     result = self._embedding_model.embed_requests(group)
@@ -449,7 +452,7 @@ class SemanticIndexService:
     def embed_active_chunks(
         self,
         chunks: Sequence[ActiveChunk],
-        *, allow_embedding: bool = True,
+        *, allow_embedding: bool = True, cancellation=None,
     ) -> IndexingReport:
         """Embed (or reuse) the given chunks and return the report.
 
@@ -547,7 +550,11 @@ class SemanticIndexService:
                 from pi_platform.core.sync.restore_contract import RestoreRequiresReindex
                 raise RestoreRequiresReindex('Compatible vectors are missing; reindex required',
                                             report={'missingVectorChunksAtLeast': len(misses)})
-            records, computed, failures = self._embed_records(misses, window_size)
+            records, computed, failures = self._embed_records(
+                misses, window_size, cancellation=cancellation)
+            if cancellation is not None and cancellation.is_cancelled():
+                from pi_platform.core.ingest.failures import RefreshInterrupted
+                raise RefreshInterrupted()
             ready.extend(computed)
             rejected.extend(failures)
             if self._dense_index.embedding_profile_hash != profile_hash:

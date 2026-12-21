@@ -13,6 +13,10 @@ function global:Start-Process {
     param($FilePath,$ArgumentList,$WorkingDirectory,[switch]$PassThru,[switch]$NoNewWindow,$RedirectStandardOutput,$RedirectStandardError)
     if ($FilePath -notmatch 'windows[\\/]cuda[\\/]llama-server.exe|windows[\\/]vulkan[\\/]llama-server.exe') { throw 'Wrong native executable path' }
     if ($ArgumentList -notcontains '"0.0.0.0"') { throw 'Native host is unreachable from container' }
+    if ($env:PI_NATIVE_PARALLEL -eq '2' -and
+        (($ArgumentList -join ' ') -notmatch '"--parallel" "2" "--ctx-size" "8192"')) {
+        throw 'Two native slots did not receive the expected context'
+    }
     $global:routingStarted = $true
     $global:routingSelectedPath = $FilePath
     return [pscustomobject]@{Id=12345;StartTime=[DateTime]::UtcNow;HasExited=$false}
@@ -43,7 +47,7 @@ function global:docker {
         $backend='cpu';$device=$null
         if ($candidate) { $backend=$candidate.backend; $device=$(if ($backend -eq 'cuda') {'CUDA0'} else {'Vulkan1'}) }
         $port = $args[[Array]::IndexOf($args, '--port') + 1]
-        @{ok=$true;backend=$backend;device=$device;fit_target_mib=192;rejected=@();server_args=@('--host','0.0.0.0','--port',$port,'--model','/models/embeddinggemma-2-Q8_0.gguf')} | ConvertTo-Json -Depth 8
+        @{ok=$true;backend=$backend;device=$device;fit_target_mib=192;rejected=@();server_args=@('--parallel','1','--ctx-size','4096','--host','0.0.0.0','--port',$port,'--model','/models/embeddinggemma-2-Q8_0.gguf')} | ConvertTo-Json -Depth 8
     } elseif ($call -match 'inference native-route') {
         $global:routingSmoke++
         $port = $args[[Array]::IndexOf($args, '--port') + 1]
@@ -85,6 +89,7 @@ function Resolve-OptionalNativeCuda {
     $env:PI_ASSET_MANIFEST_SHA256='2'*64
     $env:LOCALAPPDATA=Join-Path $temporary 'profile'
     $env:PI_IMAGE='app:fixture';$env:PI_WORKSPACE_MODE='bind';$env:PI_HOST_CA_MODE='off';$env:PI_GPU_DEVICE=''
+    $env:PI_NATIVE_PARALLEL='2'
     foreach ($request in @('cuda','vulkan','auto','cpu')) {
         $global:routingStarted=$false
         Remove-Item (Join-Path $temporary 'accelerator/runtime-identity.json') -ErrorAction SilentlyContinue
@@ -92,7 +97,7 @@ function Resolve-OptionalNativeCuda {
         $plan=Get-Content (Join-Path $temporary 'accelerator/plan.json') -Raw | ConvertFrom-Json
         $expected=$(if ($request -eq 'auto') {'cuda'} else {$request})
         if ($plan.backend -ne $expected -or $plan.requestedBackend -ne $request) { throw 'Native selection lost request or selected backend' }
-        if ($expected -ne 'cpu' -and (-not $plan.embeddingSmoke.ok -or -not $global:routingStarted -or
+        if ($expected -ne 'cpu' -and ($plan.nativeSlots -ne 2 -or -not $plan.embeddingSmoke.ok -or -not $global:routingStarted -or
             $plan.endpoint -ne 'http://172.30.0.1:9009')) { throw 'Native GPU lacks a verified serving route' }
     }
     $global:routingCudaMissing=$true;$global:routingStarted=$false

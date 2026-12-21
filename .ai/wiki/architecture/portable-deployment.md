@@ -265,3 +265,14 @@ update runs, the same checkout may still use the previous runtime with a
 stale marker. A changed retrieval policy or an exact-version request while
 refreshing requires a compatible publication. Stage status includes pending
 work and publishing. See the [readiness contract](../interfaces/runtime-readiness.md).
+
+## Windows activation recovery in source
+
+The launcher takes an exclusive kit lock during managed start and stop. A
+failed Compose activation preserves native ownership records and records
+pending reconciliation. A subsequent managed start checks the production
+container's model identity on all advertised routes. A failed replacement
+can restore the prior verified pool before retiring candidate-only workers.
+A managed stop can signal an in-progress Compose readiness wait.
+Windows failure injection and upgrade acceptance remain pending. See the
+[activation decision](../../../openspec/changes/fix-windows-index-recovery/architecture-decision.md).

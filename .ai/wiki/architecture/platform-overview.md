@@ -241,8 +241,7 @@ Summary of phases:
   — Phase 1 implementation design.
 - [`tests/test_platform_phase1.py`](../../../tests/test_platform_phase1.py)
   — Phase 1 regression suite.
-- [`.ai/AGENTS.md`](../../../.ai/AGENTS.md) and
-  [`AGENTS.md`](../../../AGENTS.md) — agent contracts.
+- Local `.ai/AGENTS.md` and `AGENTS.md` — development agent contracts.
 - [`openspec/CURRENT.md`](../../../openspec/CURRENT.md) — accepted
   capabilities inventory.
 

@@ -1,0 +1,143 @@
+{
+  "info": {
+    "name": "ProjectExpert local API",
+    "description": "Use the Postman desktop app or Desktop Agent. Set base_url to the published loopback URL and pi_ui_token to the locally configured API token when required.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8765"
+    }
+  ],
+  "item": [
+    {
+      "name": "Liveness",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/health",
+        "auth": {
+          "type": "noauth"
+        }
+      }
+    },
+    {
+      "name": "Search readiness",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/health/ready",
+        "auth": {
+          "type": "noauth"
+        }
+      }
+    },
+    {
+      "name": "Retrieve evidence",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/v1/retrieve",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"text\": \"Replace with a project term\",\n  \"top_k\": 5\n}"
+        }
+      }
+    },
+    {
+      "name": "Read source exclusions",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/v1/admin/source-exclusions",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{pi_ui_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Indexing control status",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/v1/admin/indexing",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{pi_ui_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Pause indexing",
+      "request": {
+        "method": "PUT",
+        "url": "{{base_url}}/api/v1/admin/indexing",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{pi_ui_token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"paused\": true\n}"
+        }
+      }
+    },
+    {
+      "name": "Unpause indexing",
+      "request": {
+        "method": "PUT",
+        "url": "{{base_url}}/api/v1/admin/indexing",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{pi_ui_token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"paused\": false\n}"
+        }
+      }
+    }
+  ]
+}

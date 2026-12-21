@@ -223,7 +223,7 @@ class OpenCodePluginPackager:
                 "skillSha256": release.skill_sha256,
                 "serverVersion": release.server_version,
                 "mcpApiRange": release.mcp_api_range,
-                "license": release.license,
+                "license": release.server_license or release.license,
             },
             "sourceRepository": release.source_repository,
             "permissions": dict(release.permissions or {}),

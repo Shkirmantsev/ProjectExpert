@@ -99,6 +99,30 @@ class SemanticIndexServiceReuseTests(unittest.TestCase):
         self.assertLessEqual(model.call_count, 11)
         self.assertIsNone(self.store.get("13", self.profile_hash))
 
+    def test_interrupt_without_progress_callback_stops_legacy_engine(self):
+        from unittest.mock import Mock, patch
+        from pi_platform.core.ingest.failures import RefreshInterrupted
+
+        self.service._batch_size = 1
+        token = Mock()
+        token.is_cancelled.return_value = False
+        original = self.model.embed_requests
+
+        def interrupt(requests):
+            token.is_cancelled.return_value = True
+            return original(requests)
+
+        with patch.object(self.model, 'embed_requests', side_effect=interrupt) as embed:
+            with self.assertRaises(RefreshInterrupted):
+                self.service.embed_active_chunks([_make_chunk(str(i), str(i)) for i in range(3)],
+                                                 cancellation=token)
+        self.assertEqual(embed.call_count, 1)
+        # A completed vector is reusable, even though no generation was published.
+        self.assertIsNotNone(self.store.get('0', self.profile_hash))
+        self.assertIsNone(self.store.get('1', self.profile_hash))
+        resumed = self.service.embed_active_chunks([_make_chunk(str(i), str(i)) for i in range(3)])
+        self.assertEqual((resumed.reused_count, resumed.embedded_count), (1, 2))
+
     def test_endpoint_failure_is_not_an_input_skip(self):
         from unittest.mock import patch
         from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError

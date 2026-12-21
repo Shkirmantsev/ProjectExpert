@@ -67,7 +67,7 @@ preview. Use the service URL for interactive controls.
 The `:dev` image is a development version. Setup preserves an existing kit and
 its image pins; to update an existing installation, follow the
 [upgrade instructions](docs/PRODUCTION_INSTALL.md). If startup fails, see
-[troubleshooting](docs/TROUBLESHOOTING.md). See the [installation guide](docs/PRODUCTION_INSTALL.md) for the tested
+[source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md). See the [installation guide](docs/PRODUCTION_INSTALL.md) for the tested
 platform matrix and release status.
 
 <details>
@@ -287,10 +287,6 @@ configured through **Generated answers**.
 See the [deployment kit guide](distribution/deployment/README.md) for the full
 list of settings, the model and accelerator details, and the upgrade steps.
 
-Working on ProjectExpert itself rather than using it? The repository has its
-own `.env` for the development harness; see
-[configuration](docs/CONFIGURATION.md).
-
 ## No Docker? Use Python
 
 This alternative requires a **ProjectExpert source checkout** and Python 3.11
@@ -324,5 +320,14 @@ embedding model is downloaded into your local Hugging Face cache; set
 - [User guide](docs/USER_GUIDE.md): interfaces, examples, and detailed capability limits.
 - [Dependency research](docs/DEPENDENCY_RESEARCH.md): supported languages, library code, and Wiki reuse.
 - [Architecture](docs/ARCHITECTURE.md): the components, question flow, and data lifecycle.
-- [Troubleshooting](docs/TROUBLESHOOTING.md): startup, readiness, and missing evidence.
+- [Source recovery](docs/PRODUCTION_SOURCE_RECOVERY.md): source failures and readiness.
 - [Documentation map](docs/README.md): all project documentation and contributor guides.
+
+## Authorship and licenses
+
+ProjectExpert was created by Dimitri Schkirmanzew. Project source is covered by
+the [MIT License](LICENSE). The published MCP skill packages declare
+Apache-2.0 and each ships with its license and attribution. See [NOTICE](NOTICE)
+and [third-party licenses](docs/THIRD_PARTY_LICENSES.md) for the applicable
+notices. See the [MCP guide](docs/USER_GUIDE.md#mcp-for-coding-assistants) to
+discover the Wiki, research, and skill improvement workflows.

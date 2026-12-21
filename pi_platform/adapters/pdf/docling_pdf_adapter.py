@@ -453,6 +453,18 @@ class DoclingPdfAdapter(SourceAdapterPort):
                         source, replace(prescan, has_native_text=window_native), page_range=window)
                 else:
                     doc = self._synthesise_doc(prescan)
+                if native_pages is not None:
+                    # Layout conversion already indexes native text. Fill
+                    # only pages where it returned no textual evidence.
+                    represented = {item.page for item in doc.text_items if item.text.strip()}
+                    represented.update(table.page for table in doc.tables if table.headers or table.rows)
+                    missing = [n for n in range(first, last + 1)
+                               if native_pages[n - 1] and n not in represented]
+                    if missing:
+                        fallback = tuple(_DoclingTextItem(text=text, page=page)
+                                         for page, text in self._docling_converter.native_page_text(source.uri, missing)
+                                         if text)
+                        doc = replace(doc, text_items=doc.text_items + fallback)
                 revision = self._mapper.project_revision(
                     doc=doc, source_id=source.id, byte_hash=prescan.byte_hash,
                     strategy_version=self._strategy_version, ingested_at=datetime.now(timezone.utc).isoformat(),

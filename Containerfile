@@ -42,11 +42,13 @@ WORKDIR /opt/project-intelligence
 # (Block D2 anti-goals); only product runtime artefacts are copied.
 LABEL org.opencontainers.image.title="Project Intelligence Platform" \
       org.opencontainers.image.description="Portable, version-aware project intelligence platform (REST, UI, MCP, A2A, OKF v0.2)" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.authors="Dimitri Schkirmanzew" \
+      org.opencontainers.image.licenses="MIT AND Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Shkirmantsev/ProjectExpert"
 
 COPY pyproject.toml ./pyproject.toml
 COPY README.md ./README.md
+COPY LICENSE NOTICE ./
 COPY pi_platform ./pi_platform
 COPY distribution/okf-profile ./distribution/okf-profile
 COPY distribution/skills ./distribution/skills

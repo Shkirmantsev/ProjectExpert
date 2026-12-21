@@ -175,3 +175,93 @@ kit/image and operator environment, or select `PI_ACCELERATOR=cpu` / verified
 `vulkan` and disable the optional CUDA source. Retain all model, workspace,
 SQLite/index volumes, cache directories and Git knowledge. Never use `down -v`,
 volume prune, a TLS bypass or driver replacement as recovery steps.
+
+## Recovering an interrupted activation
+
+Windows start and stop serialize launcher operations for the same kit.
+A managed stop can interrupt a Compose readiness wait and waits up to 60
+seconds for the launcher lock. If Docker state is unknown, the launcher
+preserves workers and `accelerator/activation-pending.json`.
+Once Docker responds, retry managed start to revalidate the plan. Managed stop
+can remove the containers before attempting native cleanup. When native
+process ownership is ambiguous, inspect the reported identity failure and
+keep the ownership records for cleanup. Never stop a process based on its
+port or PID alone.
+
+`PI_EMBED_POOL_THREADS` overrides the per-worker thread request. On Auto
+with a CUDA candidate, the launcher caps optional CPU and Vulkan document
+workers against a shared host-derived ceiling before either starts. The
+parser and primary native runtime have independent limits.
+
+For the opt-in two-slot experiment, set `PI_NATIVE_PARALLEL=2` in
+deployment.env and perform a managed stop and start. Each slot retains
+4096 tokens with the shipped profile. Client media requests remain
+singleton requests and use the native primary. Check peak VRAM, shared
+memory and query p95 before retaining two slots. Revert with a managed stop,
+remove the setting, and start again.
+
+A failed non-strict first container CUDA start retries on CPU once.
+If first activation still fails, the launcher can stop its one newly
+observed production service after rechecking the running ID. A failed
+replacement can restore the old primary and its reachable pool. A rollback
+still reports the requested start as failed. Check the saved plan before
+retrying. A cleanup warning means managed stop should be retried.
+
+## Investigating low GPU activity
+
+1. Check the actual backend, transport and documentPool in
+   `accelerator/plan.json`. A reachable route must also pass the indexing
+   benchmark before it receives pooled text. Keep Auto and batching enabled
+   for this comparison. Explicit device selection can bypass the pool.
+2. On the active runtime volume, compare `document-pool.json` with the
+   current indexing job ID. Record state, devices, reason and
+   `completed_text_inputs` at two points during embedding. Counts include
+   repeated text inputs and exclude queries, media and calibration.
+   Small updates and cache hits may never qualify the pool. Cold calibration
+   needs 1,024 uncached text inputs and a window of at least 65.
+3. Compare CUDA compute and Intel compute activity during the same interval
+   with new vectors per second, parser throughput, query p95 and memory.
+   A flat counter for an eligible worker warrants checking its route and
+   benchmark result. A media-heavy window keeps images on the primary.
+   Do not infer a throughput improvement from GPU percentages alone.
+
+## Docker Desktop with Hyper-V and Postman
+
+Select the Hyper-V Linux-container backend in an all-users installation of
+Docker Desktop. The kit still runs Linux containers. In PowerShell, check
+`docker context show`, `docker info --format '{{.OSType}}'` (expect `linux`),
+and `docker compose version` before starting the deployment. Workspace volumes
+belong to the selected Docker engine. Import the workspace and restore a verified
+checkpoint or portable snapshot in the new engine if switching from WSL 2.
+[Docker Desktop Windows installation](https://docs.docker.com/desktop/setup/install/windows-install/).
+
+For Hyper-V, the accelerator runs as a verified native Windows llama-server
+or the kit uses its CPU sidecar. Docker Desktop's `--gpus` passthrough to
+Linux containers uses the WSL 2 backend.
+[Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/).
+
+
+Run `make platform-start` and use the published loopback URL reported by the
+launcher. The production container verifies its Windows host route before
+using a native embedding server. During detached Compose startup the kit
+retries short backend connection failures twice. If the Docker daemon remains
+unavailable, restart the engine and rerun `make platform-start` so the pending
+activation can be reconciled.
+
+Import the [ProjectExpert Postman collection](ProjectExpert.postman_collection.json).
+Use the Windows desktop app or the Postman web app with the Desktop Agent.
+Set `base_url` to the launcher's loopback URL and, if configured, put
+`pi_ui_token` in a private local Postman environment for administrator
+requests. Try **Liveness**, **Search readiness**, and **Retrieve evidence** in
+that order. Use the same collection to exercise the pause and resume API.
+[Postman Desktop Agent](https://learning.postman.com/docs/getting-started/basics/about-postman-agent/).
+
+For the 2 GiB MX550, begin with the default single native slot. The Q8 projector
+runs on the CPU, and Windows reports shared GPU memory separately from
+dedicated VRAM. A shared-memory number alone cannot identify paging or a leak.
+For a comparable measurement, record peak and idle dedicated VRAM, shared GPU
+memory, and the llama-server process's private working set during the same
+media workload. Compare the default profile with `PI_ACCELERATOR=cpu` and keep
+two slots only if the physical test shows a throughput benefit within memory
+limits. Windows Auto requires a 15% CPU-to-GPU latency lead before selecting GPU
+as the primary when running its cold-start comparison.

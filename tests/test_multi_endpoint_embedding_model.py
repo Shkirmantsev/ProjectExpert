@@ -11,7 +11,7 @@ from pi_platform.adapters.retrieval.multi_endpoint_embedding_model import (
 from pi_platform.adapters.retrieval.embedding_model_factory import EmbeddingModelFactory
 from pi_platform.core.retrieval.semantic_index_service import CountingEmbeddingModel
 from pi_platform.ports.retrieval.embedding_profile import EMBEDDINGGEMMA2_512, EMBEDDINGGEMMA2_GGUF_512
-from pi_platform.ports.retrieval.embedding_model import EmbeddingModelError, EmbeddingRequest, EmbeddingRole
+from pi_platform.ports.retrieval.embedding_model import EmbeddingEndpointError, EmbeddingModelError, EmbeddingRequest, EmbeddingRole
 
 
 class MultiEndpointTests(unittest.TestCase):
@@ -30,6 +30,35 @@ class MultiEndpointTests(unittest.TestCase):
         kwargs.setdefault('batch_size',1)
         kwargs.setdefault('enabled',True)
         return MultiEndpointEmbeddingModel(self.endpoints,self.evidence,**kwargs)
+
+    def test_mixed_window_uses_qualified_text_pool_in_original_order(self):
+        from pi_platform.adapters.retrieval.managed_document_pool import ManagedDocumentPool
+        from unittest.mock import Mock
+        model = ManagedDocumentPool(self.models[0], self.endpoints)
+        model.dispatcher = Mock(completed_text_inputs={'1': 2}, completed_workers=('1',), failed_workers=())
+        model.attempted = True
+        model.dispatcher.embed_requests.return_value = [[1], [3]]
+        items = [EmbeddingRequest(str(i), EmbeddingRole.DOCUMENT, image_path='a.png' if i == 2 else None)
+                 for i in (1, 2, 3)]
+        with patch.object(model.primary, "embed_requests", return_value=[[2]]) as primary:
+            self.assertEqual(model.embed_requests(items), [[1], [2], [3]])
+            self.assertEqual(model.status['completed_text_inputs'], {'1': 2})
+            primary.assert_called_once_with([items[1]])
+            model.dispatcher.embed_requests.assert_called_once_with([items[0], items[2]], cancellation=None)
+
+    def test_permanent_failure_survives_dispatch_entry_without_workers(self):
+        model = self.build()
+        probe = lambda: False
+        model._failed[1] = ('unavailable', True, None)
+        error = EmbeddingEndpointError('auth', reason='auth', retryable=False, recovery_probe=probe)
+        with patch.object(self.models[0], 'embed_requests', side_effect=error) as send:
+            for _ in range(2):
+                with self.assertRaises(EmbeddingEndpointError) as caught:
+                    model.embed_requests([EmbeddingRequest('a', EmbeddingRole.DOCUMENT)])
+                self.assertEqual(caught.exception.reason, 'auth')
+                self.assertFalse(caught.exception.retryable)
+                self.assertIs(caught.exception.recovery_probe, probe)
+            self.assertEqual(send.call_count, 1)
 
     def test_opt_in_off_by_default_factory_uses_explicit_ports_only(self):
         with patch.dict('os.environ',{'PI_EMBED_MULTI_BACKEND':'0'}):
@@ -122,6 +151,22 @@ class MultiEndpointTests(unittest.TestCase):
             output=model.embed_batch(['a','b','c','d'])
         self.assertEqual(output,[self.models[0]._deterministic_vector(text) for text in ['a','b','c','d']])
         self.assertEqual(sorted(request.text for request in self.models[0].embed_request_calls),['a','b','c','d'])
+
+    def test_refused_primary_text_is_retried_on_qualified_secondary(self):
+        model = self.build()
+        with patch.object(self.models[0], 'embed_requests', side_effect=EmbeddingEndpointError('connection refused')):
+            output = model.embed_batch(['a', 'b', 'c'])
+        self.assertEqual(output, [self.models[1]._deterministic_vector(text) for text in ['a', 'b', 'c']])
+        self.assertEqual(model.failed_workers, ('0',))
+        self.assertCountEqual([request.text for request in self.models[1].embed_request_calls], ['a', 'b', 'c'])
+
+    def test_refused_primary_media_is_not_sent_to_text_only_secondary(self):
+        model = self.build()
+        request = EmbeddingRequest('figure', EmbeddingRole.DOCUMENT, image_path='fixture.png')
+        with patch.object(self.models[0], 'embed_requests', side_effect=EmbeddingEndpointError('connection refused')):
+            with self.assertRaises(EmbeddingEndpointError):
+                model.embed_requests([request])
+        self.assertEqual(self.models[1].embed_request_calls, [])
 
     def test_all_endpoint_failures_exhaust_budget_without_returning_partial_vectors(self):
         model=self.build()
@@ -242,9 +287,9 @@ class MultiEndpointTests(unittest.TestCase):
         model = MultiEndpointEmbeddingModel(self.endpoints, evidence, batch_size=4, enabled=True)
         sizes = {'0': [], '1': []}
 
-        def timed(endpoint, requests, profile):
+        def timed(endpoint, requests, profile, cancellation=None):
             sizes[endpoint.name].append(len(requests))
-            return _vectors(endpoint, requests, profile), .01 if endpoint.name == '0' else 1.
+            return _vectors(endpoint, requests, profile, cancellation), .01 if endpoint.name == '0' else 1.
 
         with patch('pi_platform.adapters.retrieval.multi_endpoint_embedding_model._timed_vectors',
                    side_effect=timed):
@@ -253,6 +298,7 @@ class MultiEndpointTests(unittest.TestCase):
         self.assertLess(sizes['0'][0], sizes['1'][0])
         self.assertGreater(sizes['0'][-1], sizes['0'][0])
         self.assertEqual(sum(map(sum, sizes.values())), 11)
+        self.assertEqual(model.completed_text_inputs, {k: sum(v) for k, v in sizes.items()})
 
     def test_worker_recovers_from_singleton_batches_after_contention_lifts(self):
         from pi_platform.adapters.retrieval.multi_endpoint_embedding_model import _vectors
@@ -262,10 +308,10 @@ class MultiEndpointTests(unittest.TestCase):
         model = MultiEndpointEmbeddingModel(self.endpoints, evidence, batch_size=4, enabled=True)
         slow_sizes = []
 
-        def timed(endpoint, requests, profile):
+        def timed(endpoint, requests, profile, cancellation=None):
             if endpoint.name == '0':
                 slow_sizes.append(len(requests))
-            return _vectors(endpoint, requests, profile), .002 if endpoint.name == '0' else .4
+            return _vectors(endpoint, requests, profile, cancellation), .002 if endpoint.name == '0' else .4
 
         with patch('pi_platform.adapters.retrieval.multi_endpoint_embedding_model._timed_vectors',
                    side_effect=timed):
@@ -321,12 +367,12 @@ class MultiEndpointTests(unittest.TestCase):
                                                 enabled=True, emergency=emergency)
             completed = {'0': 0, '1': 0}
 
-            def timed(endpoint, requests, profile):
+            def timed(endpoint, requests, profile, cancellation=None):
                 name = endpoint.name
                 if completed[name] >= limits[int(name)]:
                     raise EmbeddingModelError('fixture worker stopped')
                 completed[name] += 1
-                return _vectors(endpoint, requests, profile), len(requests) / (5 + int(name))
+                return _vectors(endpoint, requests, profile, cancellation), len(requests) / (5 + int(name))
 
             texts = [str(i) for i in range(random_source.randrange(10, 30))]
             with patch('pi_platform.adapters.retrieval.multi_endpoint_embedding_model._timed_vectors',

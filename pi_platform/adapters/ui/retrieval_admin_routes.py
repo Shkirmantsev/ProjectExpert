@@ -206,21 +206,37 @@ class RetrievalAdminRoutes:
     def enqueue_job(self, kind: str, **details: Any) -> str:
         """Register a queued job and return its ``job_id``."""
 
-        job_id = f"job-{secrets.token_hex(8)}"
-        self._jobs[job_id] = {
-            "job_id": job_id,
-            "kind": kind,
-            "status": "queued",
-            "progress_pct": 0,
-            "message": f"{kind} queued",
-            "details": dict(details),
-        }
-        self._persist_job(job_id)
+        with self._jobs_lock:
+            if kind == 'knowledge.restore':
+                for active in self._jobs.values():
+                    # Each registry is bound to one target. Interrupt is a
+                    # request to expedite an existing restore, not its identity.
+                    if active['kind'] == kind and active['status'] in {'queued', 'running'}:
+                        if details.get('interrupt'):
+                            active['details']['interrupt'] = True
+                            interrupt = getattr(self, 'interrupt_refresh', None)
+                            if interrupt is not None:
+                                interrupt()
+                        return active['job_id']
+            job_id = f"job-{secrets.token_hex(8)}"
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "kind": kind,
+                "status": "queued",
+                "progress_pct": 0,
+                "message": f"{kind} queued",
+                "details": dict(details),
+            }
+            self._persist_job(job_id)
         if self.job_executor is not None:
             def execute():
                 self.set_job_progress(job_id, status="running", message=f"{kind} running")
                 try:
-                    result = self.job_executor(kind, details)
+                    with self._jobs_lock:
+                        execution_details = dict(self._jobs[job_id]['details'])
+                    if kind == 'knowledge.restore' and getattr(self, 'restore_progress_supported', False):
+                        execution_details['_status'] = lambda message: self.set_job_progress(job_id, message=message)
+                    result = self.job_executor(kind, execution_details)
                 except Exception as exc:
                     message = str(exc)
                     if kind.startswith('knowledge.'):
@@ -295,7 +311,11 @@ class RetrievalAdminRoutes:
             if operation == 'settings' and method == 'GET':
                 return RouteResponse.ok(self.knowledge_sync.settings())
             if operation == 'status' and method == 'GET':
-                return RouteResponse.ok(self.knowledge_sync.status())
+                status = self.knowledge_sync.status()
+                retry_status = getattr(self, 'indexing_retry_status', None)
+                if retry_status is not None:
+                    status = {**status, 'indexRetry': retry_status()}
+                return RouteResponse.ok(status)
             if operation == 'settings' and method == 'PUT':
                 return RouteResponse.ok(self.knowledge_sync.save_settings(dict(payload)))
             if operation == 'source-review' and method == 'POST':
@@ -313,6 +333,8 @@ class RetrievalAdminRoutes:
                     proposal = self.knowledge_sync.proposal_metadata(
                         payload.get('stagingId'), snapshot_id=snapshot_id)
                     details = {key: proposal[key] for key in ('stagingId', 'snapshotId')}
+                elif operation == 'restore' and set(payload) == {'interrupt'} and isinstance(payload['interrupt'], bool):
+                    details = {'interrupt': payload['interrupt']}
                 elif payload:
                     raise ValueError('Operation takes no parameters; use project settings')
                 job = self.enqueue_job('reindex' if operation == 'reindex' else 'knowledge.' + operation, **details)

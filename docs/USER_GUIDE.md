@@ -1,7 +1,7 @@
 # User guide
 
 [Project home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Dependency research](DEPENDENCY_RESEARCH.md) · [Configuration](CONFIGURATION.md)
+[Dependency research](DEPENDENCY_RESEARCH.md) · [Configuration](PRODUCTION_INSTALL.md)
 
 This page covers day-to-day use: which interface to open, where to connect,
 how requests are authorized and which questions to ask first.
@@ -70,7 +70,23 @@ Configure an MCP client against `http://localhost:8765/mcp` using the
 Streamable HTTP transport. `GET` returns `405`; `initialize` and `tools/list`
 use `POST`. This endpoint is the product's own MCP server — it is not the
 harness project-context MCP described in the
-[configuration reference](CONFIGURATION.md).
+[configuration reference](PRODUCTION_INSTALL.md).
+
+Discover the published workflows with `skills/list` and `skills/get`, then
+read the selected skill with `resources/read`. For clients without the Skills
+extension, use `resources/list` and `resources/read`.
+
+| Workflow | MCP resource |
+|---|---|
+| Maintain the Wiki during regular work, consolidate pages, and plan reviewed removal | `skill://project-intelligence-wiki/SKILL.md` |
+| Verify code, document, and dependency evidence and carry durable findings into the Wiki | `skill://project-intelligence-research/SKILL.md` |
+| Capture a repeatable lesson and improve repository-owned skills through review | `skill://project-intelligence-skill-improvement/SKILL.md` |
+
+The [main skill](../distribution/skills/project-intelligence/SKILL.md) routes
+between these workflows. The product catalog is published as read-only MCP
+resources. The skill improvement workflow automatically looks for reusable
+lessons during work and updates authorized, version-controlled source files
+through the repository's normal review process.
 
 Useful tool groups:
 
@@ -132,8 +148,8 @@ configuration — never in this repository or the exported kit.
 4. Save a verified finding with `project.wiki_write_page` (passing the
    `expected_revision` you read) so the next session starts from curated
    knowledge; the page becomes searchable after the next project refresh.
-5. When something fails, go to [troubleshooting](TROUBLESHOOTING.md); for
-   settings and precedence see [configuration](CONFIGURATION.md).
+5. When something fails, go to [troubleshooting](PRODUCTION_SOURCE_RECOVERY.md); for
+   settings and precedence see [configuration](PRODUCTION_INSTALL.md).
 
 ## Detailed capability limits
 
@@ -159,5 +175,5 @@ Language-by-language examples, provenance and Wiki reuse are in
 - [Dependency research](DEPENDENCY_RESEARCH.md) — language support and limits.
 - [Production install](PRODUCTION_INSTALL.md) — prerequisites, upgrades, rollback.
 - [Deployment kit reference](../distribution/deployment/README.md) — exported kit commands.
-- [Troubleshooting](TROUBLESHOOTING.md) — readiness, ports and missing evidence.
+- [Troubleshooting](PRODUCTION_SOURCE_RECOVERY.md) — readiness, ports and missing evidence.
 - [Documentation map](README.md) — contributor and harness material.

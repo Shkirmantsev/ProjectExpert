@@ -101,6 +101,17 @@ class WorkspaceFenceTests(unittest.TestCase):
         self.write(generation='two', vcs={'provider': 'git', 'head': 'abc123', 'branch': 'other'})
         self.assertNotEqual(version, read_project_version(self.root))
 
+    def test_mirror_generation_from_an_excluded_log_does_not_change_index_identity(self):
+        (self.root / 'docs').mkdir()
+        path = self.root / 'docs' / 'runtime.LOG'
+        path.write_text('first log entry', encoding='utf-8')
+        before = read_project_version(self.root)
+        path.write_text('next log entry', encoding='utf-8')
+        self.write(generation='two')
+        self.assertEqual(read_project_version(self.root), before)
+        (self.root / 'docs' / 'manual.md').write_text('# Installation instructions', encoding='utf-8')
+        self.assertNotEqual(read_project_version(self.root), before)
+
     def test_svn_identity_and_local_same_size_edit(self):
         self.write(vcs={'provider': 'svn', 'revision': '42'})
         before = read_project_version(self.root)

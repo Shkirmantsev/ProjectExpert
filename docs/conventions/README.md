@@ -11,7 +11,5 @@ Read only the files relevant to the task:
 - [Verification and quality gates](verification-and-quality-gates.md) — during review and before completion.
 - [Generated code](generated-code.md) — when a generator owns the affected output.
 
-The [agent contract](../../AGENTS.md) is the entry point for these defaults.
 [OpenSpec rules](../../openspec/config.yaml) connect them to change artifacts.
-See the [documentation map](../README.md) and [ownership map](../PROJECT_STRUCTURE.md)
-for their relationship to specifications, Wiki knowledge, and runtime configuration.
+See the [documentation map](../README.md) for related project documents.

@@ -81,8 +81,9 @@ services:
       PI_EMBED_BATCHING: ${PI_EMBED_BATCHING:-1}
       PI_CPU_TARGET_PERCENT: ${PI_CPU_TARGET_PERCENT:-80}
       PI_PARSE_WORKERS: ${PI_PARSE_WORKERS:-auto}
-      PI_PDF_WORKERS: ${PI_PDF_WORKERS:-1}
-      PI_PDF_THREADS: ${PI_PDF_THREADS:-1}
+      PI_PDF_WORKERS: ${PI_PDF_WORKERS:-auto}
+      PI_PDF_THREADS: ${PI_PDF_THREADS:-auto}
+      PI_PDF_WORKER_REUSE: ${PI_PDF_WORKER_REUSE:-1}
       PI_MODEL_CACHE: /models/huggingface
       HF_HOME: /models/huggingface
       HF_TOKEN: ${HF_TOKEN:-}

@@ -1,0 +1,50 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Native Windows acceptance and Windows PowerShell deployment contract require hosted CI on the fixed revision."
+  ],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Fixed the Windows Make output decoder and launcher fixtures. Updated the release probe and its regression test to use tracked ADR 0004."
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-20T23:29:23+00:00",
+    "id": "fix-pr38-ci-gates",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-20T23:41:22+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Exercise invariant I51 in a release checkout, keep launcher routing assertions and Windows Make acceptance enabled, verify the fixes and commit locally"
+    ],
+    "goal": "Fix PR 38 clean checkout product gates and Windows acceptance regressions",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Clean Linux checkout completed 2,182 tests with 22 skips and no failures. All 52 invariants and the release product gates passed.",
+      "Wiki validation, all 103 OpenSpec checks, eight PowerShell 7 fixtures, and the Windows Make recipes run under Linux PowerShell 7 passed."
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

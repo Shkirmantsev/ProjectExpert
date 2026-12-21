@@ -69,12 +69,25 @@ def _commit_spool(task, report, cache, *, max_bytes, max_records):
         db.close()
 
 
+def pdf_cpu_plan(cpu_limit, workers=None):
+    """Bound default model replicas and leave room for intra-PDF parallelism."""
+    raw_workers = str(workers) if workers is not None else os.environ.get('PI_PDF_WORKERS', 'auto')
+    raw_threads = os.environ.get('PI_PDF_THREADS', 'auto')
+    threads = min(cpu_limit, 2 if raw_threads == 'auto' else int(raw_threads))
+    if threads < 1:
+        raise ValueError('PI_PDF_THREADS must be auto or positive')
+    requested = min(4, max(1, cpu_limit // threads)) if raw_workers == 'auto' else int(raw_workers)
+    if requested < 1:
+        raise ValueError('PI_PDF_WORKERS must be auto or positive')
+    return requested, threads
+
+
 def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_root,
                     embedding_model_id, pipeline_keys, workers=None, resource_pool=None,
                     diagnostics=None, memory_probe=None, estimated_worker_peak=None,
                     max_result_bytes=None, max_result_records=100000, source_timeout=None,
-                    cancellation=None, cpu_limit=None, on_report=None, test_parser_factory=None):
-    """Spawn fresh source workers; return reports in the original source order.
+                    cancellation=None, cpu_limit=None, on_report=None, on_admission=None, test_parser_factory=None):
+    """Spawn bounded PDF workers; return reports in the original source order.
 
     ``test_parser_factory`` is an explicit test-only import path. It is never
     configured from environment or used by the production factory. PDFs use
@@ -88,22 +101,29 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
     sources = tuple(sources)
     if any(source.family != 'pdf' for source in sources):
         raise ValueError('PDF source helper accepts only PDF sources')
-    requested = int(workers if workers is not None else os.environ.get('PI_PDF_WORKERS', '1'))
-    if requested < 1:
-        raise ValueError('PI_PDF_WORKERS must be positive')
+    reuse = os.environ.get('PI_PDF_WORKER_REUSE', '1')
+    if reuse not in {'0', '1'}:
+        raise ValueError('PI_PDF_WORKER_REUSE must be 0 or 1')
+    child_limit = 2 if reuse == '1' else 1
     cpu = min(parse_worker_budget(), resource_pool.capacity if resource_pool else parse_worker_budget())
     if cpu_limit is not None:
         cpu = max(1, min(cpu, cpu_limit))
-    threads = min(cpu, max(1, int(os.environ.get('PI_PDF_THREADS', '1'))))
+    requested, threads = pdf_cpu_plan(cpu, workers)
     admitted = max(1, min(requested, cpu // threads))
     max_bytes = int(max_result_bytes or os.environ.get('PI_PDF_RESULT_MAX_BYTES', str(128 * 1024 * 1024)))
     timeout = float(source_timeout or os.environ.get('PI_PDF_SOURCE_TIMEOUT_SECONDS', '3600'))
     if max_bytes < 1 or max_result_records < 1 or timeout <= 0:
         raise ValueError('Invalid PDF worker output/timeout limit')
+    cached_reports = {index: report for index, source in enumerate(sources)
+                      if (report := _cached_report(source, cache, pipeline_keys[source.id])) is not None}
+    if len(cached_reports) == len(sources):
+        return tuple(cached_reports.values())
     available = (memory_probe or probe_available_memory)()
     largest = 0
     unknown = False
-    for source in sources:
+    for index, source in enumerate(sources):
+        if index in cached_reports:
+            continue
         try:
             largest = max(largest, Path(source.uri).stat().st_size)
         except OSError:
@@ -124,9 +144,16 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
     info = diagnostics if diagnostics is not None else {}
     info.update(workers=admitted, threads_per_worker=threads, cpu_cost=admitted * threads,
                 estimated_worker_peak_bytes=peak, memory_budget_bytes=memory_budget,
-                requested_workers=requested, worker_pids=[], completed_sources=0)
+                requested_workers=requested, worker_pids=[], completed_sources=0,
+                max_sources_per_child=child_limit, reused_tasks=0)
+    if on_admission is not None:
+        on_admission({
+            'pdf_workers': admitted, 'pdf_threads_per_worker': threads,
+            'pdf_requested_workers': requested,
+            'pdf_memory_limited': admitted < min(requested, cpu // threads),
+        })
     log.info('PDF process admission=%s', info)
-    reports, tasks = {}, []
+    reports, tasks = cached_reports, []
     root = Path(documents_db_path).resolve().parent
     root.mkdir(parents=True, exist_ok=True)
     staging = root / 'pdf-worker-spool'
@@ -137,9 +164,7 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
               'test_parser_factory': test_parser_factory}
     for index, source in enumerate(sources):
         key = pipeline_keys[source.id]
-        cached = _cached_report(source, cache, key)
-        if cached is not None:
-            reports[index] = cached
+        if index in reports:
             continue
         descriptor, name = tempfile.mkstemp(prefix=hashlib.sha256(source.id.encode()).hexdigest()[:12] + '-',
                                             suffix='.sqlite', dir=staging)
@@ -159,16 +184,16 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                 while next_task < len(tasks) and len(running) < admitted:
                     index, task = tasks[next_task]
                     next_task += 1
-                    reader, sender = context.Pipe(duplex=False)
-                    process = context.Process(target=worker_entry, args=(task, sender))
+                    reader, sender = context.Pipe(duplex=child_limit > 1)
+                    process = context.Process(target=worker_entry, args=(task, sender, child_limit))
                     try:
                         process.start()
                     finally:
                         sender.close()
-                    running.append((index, task, process, reader, time.monotonic()))
+                    running.append((index, task, process, reader, time.monotonic(), child_limit - 1))
                 wait([row[3] for row in running], timeout=0.1)
                 for row in tuple(running):
-                    index, task, process, reader, started = row
+                    index, task, process, reader, started, remaining = row
                     result = None
                     error = None
                     try:
@@ -179,26 +204,35 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                             result = reader.recv()
                     except (EOFError, OSError):
                         ready = True
-                        error = f'PDF worker exited without a complete result (exit_code={process.exitcode})'
                     if not ready:
-                        if not process.is_alive():
-                            error = f'PDF worker crashed (exit_code={process.exitcode})'
-                        elif time.monotonic() - started > timeout:
+                        if process.is_alive():
+                            if time.monotonic() - started <= timeout:
+                                continue
                             error = f'PDF worker exceeded {timeout}s source timeout'
                             process.terminate()
-                        else:
-                            continue
-                    process.join(timeout=5)
-                    if process.is_alive():
-                        process.terminate()
+                    reuse_child = (remaining > 0 and result is not None and result['report'].ok
+                                   and next_task < len(tasks)
+                                   and not (cancellation is not None and cancellation.is_cancelled()))
+                    if not reuse_child:
+                        if remaining > 0 and result is not None and result['report'].ok:
+                            try:
+                                reader.send(None)
+                            except (OSError, EOFError):
+                                pass
                         process.join(timeout=5)
                         if process.is_alive():
-                            process.kill()
+                            process.terminate()
                             process.join(timeout=5)
-                        if process.is_alive():
-                            raise RuntimeError('PDF worker did not stop after bounded terminate/kill grace')
-                    reader.close()
-                    running.remove(row)
+                            if process.is_alive():
+                                process.kill()
+                                process.join(timeout=5)
+                            if process.is_alive():
+                                raise RuntimeError('PDF worker did not stop after bounded terminate/kill grace')
+                        reader.close()
+                        # A broken pipe can be reported before the OS publishes
+                        # the exit code. Read it only after joining the worker.
+                        if result is None and error is None:
+                            error = f'PDF worker exited without a complete result (exit_code={process.exitcode})'
                     source = task['source']
                     if result is not None:
                         report = result['report']
@@ -216,14 +250,38 @@ def run_pdf_sources(sources, project_root, *, cache, documents_db_path, asset_ro
                                                 error_message=error, sources=(source,))
                     reports[index] = report
                     Path(task['spool_path']).unlink(missing_ok=True)
-                    process.close()
+                    if reuse_child:
+                        following_index, following_task = tasks[next_task]
+                        try:
+                            reader.send(following_task)
+                        except (OSError, EOFError):
+                            # Leave next_task untouched. The coordinator will
+                            # start a clean child for that source.
+                            reuse_child = False
+                            process.join(timeout=5)
+                            if process.is_alive():
+                                process.terminate()
+                                process.join(timeout=5)
+                            if process.is_alive():
+                                process.kill()
+                                process.join(timeout=5)
+                            if process.is_alive():
+                                raise RuntimeError('PDF worker did not stop after bounded terminate/kill grace')
+                            reader.close()
+                        else:
+                            next_task += 1
+                            info['reused_tasks'] += 1
+                            running.append((following_index, following_task, process, reader, time.monotonic(), remaining - 1))
+                    running.remove(row)
+                    if not reuse_child:
+                        process.close()
                     if report.error_category in ('configuration_error', 'cancelled', 'internal_error'):
                         if cancellation is not None:
                             cancellation.cancel()
                         return tuple(reports[index] for index in sorted(reports))
         return tuple(reports[index] for index in sorted(reports))
     finally:
-        for _, _, process, reader, _ in running:
+        for _, _, process, reader, _, _ in running:
             if process.is_alive():
                 process.terminate()
             process.join(timeout=5)

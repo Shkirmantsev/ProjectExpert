@@ -103,11 +103,15 @@ capacity. A shared token pool bounds concurrent source tasks. Memory admission
 uses host/cgroup remaining memory and conservative source estimates; unknown or
 oversized sources run alone. These estimates do not enforce a hard RSS ceiling.
 Default stateless adapters use bounded threads; Java remains in crash-isolated
-subprocesses. With `PI_INDEX_PARALLEL=1`, resumable PDF/Docling uses one
-isolated subprocess by default and can overlap with regular parsing. Set
-`PI_PDF_WORKERS` to admit additional PDF workers on larger hosts. Workers
-create their own SQLite/Docling objects after thread limits are set. `PI_PDF_THREADS` and memory estimates bound
-admission. Workers return checksummed bounded source spools; only the coordinator
+subprocesses. With `PI_INDEX_PARALLEL=1` (the default), PDF/Docling
+workers can overlap with regular parsing. With `PI_PDF_WORKERS=auto`, the
+scheduler initially budgets up to four workers with up to two threads each.
+Memory availability and the CPU share allocated to PDF work can reduce that
+count. Set numeric `PI_PDF_WORKERS` and `PI_PDF_THREADS` for an explicit
+request. The default `PI_PDF_WORKER_REUSE=1` allows each isolated worker to
+process at most two sources before it exits. On an existing kit, replace
+legacy worker/thread pins of `1` with `auto` to opt in to these defaults. The
+kit upgrade preserves local settings. Workers return checksummed bounded source spools; only the coordinator
 commits complete canonical results. Actual model RSS and OS acceptance remain
 release gates. No fixed parse-speed improvement is claimed.
 
@@ -235,3 +239,62 @@ evidence, not something inferred from source changes.
 The opt-in [portable snapshot workflow](GIT_PORTABLE_CANONICAL_SYNC.md) exports
 approved published source results as bounded text and imports compatible results
 before parsing on another checkout. SQLite backups remain local recovery state.
+
+## Endpoint failures and restore coordination
+
+An embedding dependency failure carries a separate retry state with no failed
+file count. Operators can read the operation, error class, attempts and next
+retry in the administrative knowledge status response. A transient GGUF
+failure with a health probe can resume after the authenticated model route
+recovers. After exhausting candidate retries, the in-process probe runs at
+most once per minute and generates no embeddings. After application restart,
+an explicitly suspended failure may require Reindex.
+
+Restore requests can wait for active indexing or request a cooperative yield
+using the restore confirmation. Wait and verification messages appear in
+the job status. Source and embedding batch boundaries allow pending work to
+yield before publication. Atomic commits drain under their existing fences.
+Cold restore reports the selected reuse or fallback decision in the launcher log.
+
+`PI_PDF_WORKER_REUSE=1` allows one isolated converter process to handle at
+most two PDF sources during an indexing pass. Each source has its own spool,
+timeout and commit. The default retains one process per source. Reuse
+requires sufficient memory admission under the same worker limit. Compare
+RSS and wall time on the same corpus before enabling it in production.
+
+## Pausing work and reducing refresh churn
+
+Choose **Pause** under **Local index** or run `make platform-pause` in the
+deployment kit. Use **Unpause** or `make platform-unpause` to continue.
+The standalone client accepts `project-intelligence indexing pause` and
+`project-intelligence indexing unpause`, with `--port` for a custom loopback
+port. Use `PI_UI_TOKEN` in the client's environment if the server requires
+administrator authentication. Pausing survives an application restart and
+lets in-flight indexing reach a checkpoint. Existing search can continue
+while the service is running, so its embedding model may remain in memory.
+
+Use **Local index → Source exclusions** to change the administrator's
+local masks. Defaults include `*.log`, `*.LOG`, rotated variants, and JVM
+crash dump names. These filters apply to discovery and refresh detection,
+including managed volumes. To prevent a large omitted file from even being
+copied into a managed workspace, also configure the host agent's
+`PI_WORKSPACE_EXCLUDE`.
+
+Completed source outputs and vectors are reused by identity. Portable Git
+export and the host checkpoint protocol reuse already stored objects and
+blocks. Unchanged graph shards share filesystem storage where hard links are
+supported, and checkpoints include only the active and previous published
+graph and exact indexes. The local exact candidate still needs a standalone
+SQLite file to preserve concurrent search and rollback. Obsolete files on
+the engine and the allocated size of a WSL virtual disk do not shrink simply
+because a new checkpoint excludes them. Run `make platform-index-artifacts`
+for a cleanup estimate. Stop the serving application and any separate MCP
+readers before running it with `INDEX_ARTIFACT_APPLY=1`. The command protects
+the active and previous publications and recent compatible resumable jobs. The byte estimate
+is logical file size, which can include shared graph blocks.
+
+PDF extraction preserves text from the native layer. If Docling returns no
+textual elements for a page with native text, PDFium supplies that page's
+text. OCR is enabled for conversion windows that include scanned pages.
+The `project-intelligence` MCP returns source paths in
+`project.retrieve_context` provenance, with a page or line when available.

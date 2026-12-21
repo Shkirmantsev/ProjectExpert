@@ -22,7 +22,6 @@ Do not bulk-read this Wiki. Search first and retrieve only relevant documents/se
 - [ADR: Durable source checkpoints](adr/0033-resumable-indexing-state.md)
 
 - [Documentation map](../../docs/README.md)
-- [Structure and ownership](../../docs/PROJECT_STRUCTURE.md)
 - [Engineering conventions](../../docs/conventions/README.md)
 
 - [Dependency research service](modules/dependency-research.md)
@@ -38,9 +37,6 @@ Do not bulk-read this Wiki. Search first and retrieve only relevant documents/se
 - [Architecture baseline v0.8](../../project-intelligence-platform-architecture-v0.8.md)
 - [Project map](project/project-map.md)
 - [Implementation roadmap (v0.8)](project/implementation-roadmap.md)
-- [Harness framework adoption](project/harness-framework-adoption.md)
-- [Harness command lifecycle](project/harness-command-lifecycle.md)
-- [AI task handoff lifecycle](project/task-handoff.md)
 - [ADR: Separate harness core and integration skill ownership](adr/0001-separate-core-and-integration-skill-ownership.md)
 - [ADR: Canonical vs runtime knowledge](adr/0002-canonical-runtime-separation.md)
 - [ADR: License governance default](adr/0003-license-governance-default.md)
@@ -211,7 +207,7 @@ Do not bulk-read this Wiki. Search first and retrieve only relevant documents/se
 
 ## Machine entry points
 
-When `project-context-mcp` is configured:
+When the optional local development `project-context-mcp` is configured:
 
 - `kb_search` — compact navigation cards.
 - `kb_get` — selected Markdown sections/documents.

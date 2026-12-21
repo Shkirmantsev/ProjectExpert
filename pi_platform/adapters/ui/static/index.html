@@ -79,8 +79,23 @@
       <div id="index-admin-actions" hidden>
         <div class="controls">
           <button id="admin-reindex-button" type="button">Update local index</button>
+          <button id="index-pause-button" class="secondary" type="button" disabled>Pause</button>
           <p class="hint">File changes are detected automatically. Use this to refresh now or retry skipped files.</p>
         </div>
+        <p id="index-pause-status" role="status"></p>
+        <details>
+          <summary>Source exclusions</summary>
+          <form id="source-exclusions-form">
+            <label for="source-exclusion-masks">Excluded file masks, one per line</label>
+            <textarea id="source-exclusion-masks" rows="5" spellcheck="false"></textarea>
+            <div class="controls">
+              <button id="source-exclusions-save" type="submit" disabled>Save exclusions</button>
+              <button id="source-exclusions-reset" class="secondary" type="button" disabled>Restore defaults</button>
+            </div>
+            <p id="source-exclusions-status" role="status"></p>
+          </form>
+        </details>
+        <div id="embedding-retry-status" role="status" hidden></div>
         <div id="knowledge-sync-result" class="operation-result" role="status" aria-live="polite"></div>
         <button id="knowledge-publish-button" type="button" hidden>Write reviewed Git files</button>
         <details>
@@ -88,8 +103,8 @@
           <p class="hint">A compatible Git snapshot is reused automatically at startup and when you update the local index.</p>
           <div class="tool-grid">
             <div>
-              <button id="knowledge-restore-button" type="button" class="secondary">Restore saved index</button>
-              <p class="hint">Only restores a complete compatible Git snapshot. Use Update local index if files or embeddings are missing.</p>
+              <button id="knowledge-restore-button" type="button" class="secondary">Restore from project-knowledge/</button>
+              <p class="hint">Restores a complete compatible snapshot from the local project-knowledge/ directory. Use Update local index if files or embeddings are missing.</p>
             </div>
             <div>
               <button id="knowledge-export-button" type="button" class="secondary">Preview Git export</button>

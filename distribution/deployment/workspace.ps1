@@ -58,6 +58,27 @@ function Initialize-Workspace([string[]]$Commands) {
     } elseif ($Commands -contains 'stop') { Invoke-WorkspaceAgent stop }
     if (($Commands -contains 'up') -or ($Commands -contains 'restart')) { Invoke-WorkspaceAgent supervise }
 }
+function Assert-DeploymentContinuing {
+    if ([IO.File]::Exists((Join-Path $PSScriptRoot 'accelerator/stop.requested'))) {
+        throw 'deployment_stop_requested: yielding to managed shutdown'
+    }
+}
+
+function Invoke-WorkspaceWaitProbe($ProbeParameters, [bool]$Retryable) {
+    $result = Invoke-PinnedNativeProbe @ProbeParameters
+    foreach ($delay in @(2, 5)) {
+        if (-not $Retryable -or $result.exit_code -eq 0 -or
+            ($result.stderr + $result.stdout) -notmatch 'timed out dialing Hyper-V socket|failed to connect to the backend') {
+            break
+        }
+        Write-Warning "Docker backend is temporarily unavailable; retrying service startup in $delay seconds."
+        Start-Sleep -Seconds $delay
+        Assert-DeploymentContinuing
+        $result = Invoke-PinnedNativeProbe @ProbeParameters
+    }
+    return $result
+}
+
 function Invoke-WorkspaceCompose {
     $compose = @($args)
     $dockerArguments = @()
@@ -89,11 +110,110 @@ function Invoke-WorkspaceCompose {
     try {
         if ($resolvedImage) { $env:PI_IMAGE = $resolvedImage }
         $ErrorActionPreference = 'Continue'
-        & docker @dockerArguments compose @compose
-        $nativeExitCode = $LASTEXITCODE
+        $inspect = $compose -contains 'ps' -and $compose -contains '-q' -and $compose[-1] -eq 'production'
+        $waiting = $compose -contains 'up' -and $compose -contains '--wait'
+        $routeProbe = $compose -contains 'python' -and $compose -contains '-c'
+        if ($waiting -or $inspect -or $routeProbe) { Assert-DeploymentContinuing }
+        $command = if ($inspect -or $waiting -or $routeProbe) { Get-Command docker -ErrorAction SilentlyContinue }
+        if ($command -and $command.CommandType -eq 'Application' -and
+            (Get-Command Invoke-PinnedNativeProbe -ErrorAction SilentlyContinue)) {
+            # Kill only the timed-out Docker client. Daemon state remains
+            # unknown and is handled by the activation reconciliation code.
+            $probeParams = @{Executable=$command.Source; Arguments=($dockerArguments + @('compose') + $compose);
+                TimeoutMs=15000; UseCallerEnvironment=$true}
+            $probeParams.CancelPath = Join-Path $PSScriptRoot 'accelerator/stop.requested'
+            if ($waiting) {
+                $idx = [Array]::IndexOf($compose, '--wait-timeout')
+                $seconds = if ($idx -ge 0) { [int]$compose[$idx + 1] } else { 1800 }
+                $probeParams.TimeoutMs = 1000 * ($seconds + 30)
+            } elseif ($routeProbe) { $probeParams.TimeoutMs = 45000 }
+            $retryUp = $waiting -and $compose -contains '-d' -and
+                $compose -notcontains '--force-recreate' -and $compose -notcontains '--build'
+            $probe = Invoke-WorkspaceWaitProbe $probeParams $retryUp
+            Assert-DeploymentContinuing
+            if ($waiting -and $probe.stderr) { Write-Host $probe.stderr }
+            $nativeExitCode = $probe.exit_code
+            if ($probe.ok -and $probe.stdout) { $probe.stdout.Trim() -split '\r?\n' }
+        } else {
+            & docker @dockerArguments compose @compose
+            $nativeExitCode = $LASTEXITCODE
+        }
     } finally {
         $ErrorActionPreference = $previousPreference
         $env:PI_IMAGE = $previousImage
     }
     $global:LASTEXITCODE = $nativeExitCode
+}
+
+function Get-DocumentPoolThreads([int]$WorkerCount = 1) {
+    $value = Get-WorkspaceValue 'PI_EMBED_POOL_THREADS'
+    if ($value) { $value = $value.Trim() }
+    $capacity = [Environment]::ProcessorCount
+    if ($value -and ($value -notmatch '^[1-9][0-9]{0,5}$' -or [int]$value -gt $capacity)) {
+        throw "PI_EMBED_POOL_THREADS must be between 1 and $capacity"
+    }
+    $target = Get-WorkspaceValue 'PI_CPU_TARGET_PERCENT'
+    if ($target) { $target = $target.Trim() } else { $target = '80' }
+    if ($target -notmatch '^[1-9][0-9]{0,2}$' -or [int]$target -gt 100) {
+        throw 'PI_CPU_TARGET_PERCENT must be between 1 and 100'
+    }
+    $limit = [Math]::Max(1, [Math]::Floor($capacity * [int]$target / (100 * $WorkerCount)))
+    # Leave CPU headroom for the primary and ingestion while optional
+    # document workers run alongside both.
+    if (-not $value) { return [string][Math]::Max(1, [Math]::Floor($limit / 2)) }
+    if ([int]$value -gt $limit) {
+        Write-Warning "Document worker threads capped at $limit for $WorkerCount concurrent workers."
+    }
+    return [string][Math]::Min([int]$value, $limit)
+}
+
+function Get-NativePrimarySlots {
+    $value = Get-WorkspaceValue 'PI_NATIVE_PARALLEL'
+    if (-not $value) { return 1 }
+    $value = $value.Trim()
+    if ($value -notin @('1','2')) { throw 'PI_NATIVE_PARALLEL must be 1 or 2' }
+    return [int]$value
+}
+
+function Set-NativeSlotArguments([string[]]$Arguments, [int]$Slots) {
+    $result = @($Arguments)
+    if ($Slots -eq 1) { return $result }
+    $parallel = [Array]::IndexOf($result, '--parallel')
+    $context = [Array]::IndexOf($result, '--ctx-size')
+    if ($parallel -lt 0 -or $context -lt 0 -or
+        $result[$parallel + 1] -ne '1' -or $result[$context + 1] -notmatch '^[1-9][0-9]{0,5}$') {
+        throw 'Cannot safely allocate context for two native embedding slots'
+    }
+    $result[$parallel + 1] = '2'
+    $result[$context + 1] = [string](2 * [int]$result[$context + 1])
+    return $result
+}
+
+function Get-ProductionContainerIds([int[]]$RetryDelays = @()) {
+    foreach ($delay in (@(0) + $RetryDelays)) {
+        Assert-DeploymentContinuing
+        if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+        try {
+            $ids = @(Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml ps --status running -q production 2>$null)
+            if ($LASTEXITCODE -eq 0 -and @($ids | Where-Object { $_ -notmatch '^[a-f0-9]{12,64}$' }).Count -eq 0) {
+                return [pscustomobject]@{ known=$true; ids=$ids }
+            }
+        } catch { }
+    }
+    return [pscustomobject]@{ known=$false; ids=@() }
+}
+
+function Undo-FirstProductionActivation($Before, $After) {
+    if (-not $Before.known -or -not $After.known -or $Before.ids.Count -ne 0) { return $false }
+    if ($After.ids.Count -ne 1) { return $false }
+    # The caller holds the per-kit launcher lock. Scope compensation to this
+    # project's production service, leaving volumes and workers untouched.
+    try {
+        $current = Get-ProductionContainerIds
+        if (-not $current.known -or (Compare-Object @($After.ids | Sort-Object) @($current.ids | Sort-Object))) {
+            return $false
+        }
+        Invoke-WorkspaceCompose --env-file deployment.env -f compose.yaml stop production | Out-Host
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
 }

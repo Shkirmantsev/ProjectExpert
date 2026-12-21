@@ -114,7 +114,7 @@ class KnowledgeSyncCoordinator:
             raise ValueError('Unknown source classification')
         from pi_platform.adapters.runtime.sqlite_ingestion_cache import _file_checksum
         from pi_platform.core.ingest.repository_source_discovery import RepositorySourceDiscovery
-        if path not in {e.path for e in RepositorySourceDiscovery().discover(self.target).entries}:
+        if path not in {e.path for e in RepositorySourceDiscovery.for_cache(self.cache).discover(self.target).entries}:
             raise ValueError('Source is not in the current project inventory')
         digest = _file_checksum(confined(self.target, path))
         storage = self.cache / 'security-state' / 'source-reviews.json'
@@ -181,7 +181,7 @@ class KnowledgeSyncCoordinator:
         from pi_platform.core.sync.version_monitor import read_project_version
         from pi_platform.core.sync.version_snapshot import RuntimeSnapshotService, RuntimeSnapshotError
         from pi_platform.adapters.sync.portable_format import ROOT
-        version = read_project_version(self.target)
+        version = read_project_version(self.target, cache_root=self.cache)
         ready = False
         try:
             snapshot = RuntimeSnapshotService(cache_root=self.cache).read_snapshot()

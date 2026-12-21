@@ -331,5 +331,77 @@ class ResumableRepositoryTests(unittest.TestCase):
                 self.assertFalse(validate_image(img))
 
 
+class ParseCompletionOrderTests(unittest.TestCase):
+    def test_fast_parse_releases_slot_without_reordering_reports(self):
+        from contextlib import nullcontext
+        from threading import Event
+        from types import SimpleNamespace
+        from pi_platform.adapters.ingest.local_pipeline_driver import LocalPipelineDriver
+
+        third_started = Event()
+
+        def run(source, *_args, **_kwargs):
+            if source.number == 0:
+                self.assertTrue(third_started.wait(3))
+            if source.number == 2:
+                third_started.set()
+            return SimpleNamespace(error_category=None, number=source.number)
+
+        driver = SimpleNamespace(
+            parse_workers=2, _parallel_safe=True, _cache=SimpleNamespace(source_buffer=True),
+            memory_probe=lambda: 100, memory_target_percent=90, worker_peak_estimator=lambda _: 10,
+            resource_pool=SimpleNamespace(capacity=2, acquire=lambda _: nullcontext()), run=run,
+        )
+        sources = [SimpleNamespace(family="java_source", number=i) for i in range(3)]
+        reports = LocalPipelineDriver.run_many(driver, sources, None)
+        self.assertEqual([report.number for report in reports], [0, 1, 2])
+        self.assertLessEqual(driver.last_admission["peak_pending_workers"], 2)
+
+    def test_java_worker_crash_does_not_repeat_the_bundled_version_probe(self):
+        from subprocess import CompletedProcess
+        from pi_platform.adapters.java.parser_subprocess import TreeSitterJavaSubprocess
+        from pi_platform.ports.ingest.java_parser import JavaParseRequest, JavaParserCorruptOutput
+
+        parser = TreeSitterJavaSubprocess()
+        version = {"parser_version": parser.parser_version, "binding_version": sorted(parser._binding_versions)[0]}
+        healthy = {**version, "entities": []}
+        responses = [
+            CompletedProcess([], 0, stdout=json.dumps(version)),
+            CompletedProcess([], -11, stdout=""),
+            CompletedProcess([], 0, stdout=json.dumps(healthy)),
+        ]
+        with patch.object(parser, "_run", side_effect=responses) as run:
+            with self.assertRaisesRegex(JavaParserCorruptOutput, "exit_code=-11"):
+                parser.parse(JavaParseRequest("class GeneratedFailure {}", Path("GeneratedFailure.java")))
+            result = parser.parse(JavaParseRequest("class GeneratedControl {}", Path("GeneratedControl.java")))
+        self.assertEqual(result.parser_version, parser.parser_version)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [["--version"], [], []])
+
+    def test_later_fatal_report_drains_earlier_source(self):
+        from contextlib import nullcontext
+        from threading import Event
+        from types import SimpleNamespace
+        from pi_platform.adapters.ingest.local_pipeline_driver import LocalPipelineDriver
+
+        later = Event()
+        def run(source, *_args, **_kwargs):
+            if source.number == 0:
+                self.assertTrue(later.wait(3))
+                Event().wait(0.05)
+            else:
+                later.set()
+            return SimpleNamespace(error_category='internal_error' if source.number else None,
+                                   number=source.number)
+
+        driver = SimpleNamespace(
+            parse_workers=2, _parallel_safe=True, _cache=SimpleNamespace(source_buffer=True),
+            memory_probe=lambda: 100, memory_target_percent=90, worker_peak_estimator=lambda _: 10,
+            resource_pool=SimpleNamespace(capacity=2, acquire=lambda _: nullcontext()), run=run,
+        )
+        sources = [SimpleNamespace(family="java_source", number=i) for i in range(2)]
+        reports = LocalPipelineDriver.run_many(driver, sources, None)
+        self.assertEqual([report.number for report in reports], [0, 1])
+
+
 if __name__ == '__main__':
     unittest.main()

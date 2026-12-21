@@ -1,0 +1,93 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "Local bb327c1 vs reported dev 79f6292. Full harness and focused HTTP restore failed at socket creation (EPERM). Rerun with loopback during implementation. Windows hardware untested."
+  ],
+  "decisions": [
+    "Preserve primary-only media contract. Separate future multi-route experiment."
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Reconciled incidents 20\u201328 against code and recorded installed-image limits",
+      "Prepared four OpenSpec deltas, architecture, handoff and V0\u2013V11 plan"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "On implementation request start with fix-windows-index-recovery/tasks.md sections 0 and 1",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-14T20:44:40+00:00",
+    "id": "windows-recovery-design",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-14T20:50:30+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Evidence reconciled with source, testable OpenSpec design and agent tasks validated"
+    ],
+    "goal": "Plan Windows work PC recovery, no implementation",
+    "openspec_change": "fix-windows-index-recovery",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Planning checks passed: OpenSpec 5/5, strict 100/100, links and fences verified. 108 focused baseline tests passed."
+    ],
+    "pending": []
+  },
+  "working_set": [
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/context-impact.md",
+      "sha256": "1c7af87003b81e12e8063dd2c0b991acc23dadb1def214ee6f03a0bec340f157"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/design.md",
+      "sha256": "33f3a4db64ee96322c47004c1c60fd68a427642ac6c1f14f90877150cef4f10a"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/evidence.md",
+      "sha256": "f067432f32f272b2a3b373b8cc0ab66717379746e4ea1c8935991323bea503cd"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/proposal.md",
+      "sha256": "20635f3c93a64a8edbe0b50bddb42fb4f6ff5a489647aff7f564e390e4180dac"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/specs/2026-10-04-ingestion-pipeline-driver/spec.md",
+      "sha256": "ca081b1091337cb628bc06fe0339a659b8c672dcf0cc15b38f51829a7ea9a976"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/specs/2026-10-11-human-interface-web-ui/spec.md",
+      "sha256": "db3ee84e370e0e2cd017991beab638848b868ac8374925e177a4fda631a7415e"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/specs/2026-10-18-semantic-index-service/spec.md",
+      "sha256": "1d29ce59abccd8f88988878d51d26a5a1e90a3aef58603fd08a6f07d2aa8293b"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/specs/2026-10-25-portable-inference-runtime/spec.md",
+      "sha256": "11259fe7e2d3b8fa552e1782705e284fad6867e7223ee0af88c836573bd5e534"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/tasks.md",
+      "sha256": "1b23ec6d6f6fad9e1b5139ebf158f22be889c1b05e57aa90675aae6da5f7269d"
+    },
+    {
+      "path": "openspec/changes/fix-windows-index-recovery/verification.md",
+      "sha256": "9080f7a73955d47d7280a2ddd9032fb7f3b92e5ae8b7ddd83836d52d104df801"
+    }
+  ]
+}

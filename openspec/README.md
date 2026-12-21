@@ -47,5 +47,5 @@ renamed or retired. The harness gate checks naming, coverage and stale links.
 Completed change evidence is retained under `changes/archive/` as
 `YYYY-MM-DD-original-change-name/`, dated when archived.
 
-Run `python harness.py openspec-check`. Its built-in structural check is limited;
-full schema validation runs only when the OpenSpec CLI is installed.
+Run `openspec schema validate production-sdd` and `openspec validate --all --strict`
+with the OpenSpec CLI installed.

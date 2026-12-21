@@ -82,6 +82,30 @@ class PdfProcessTests(unittest.TestCase):
         self.assertTrue(all(r.cache_hit_count > 0 for r in reused))
         self.assertEqual(list(self.cache.iter_records()), records)
 
+    def test_opt_in_converter_reuse_is_bounded_to_two_sources(self):
+        diagnostics = {}
+        with patch.dict(os.environ, {'PI_PDF_WORKER_REUSE': '1'}):
+            reports = self.run_workers(workers=1, diagnostics=diagnostics)
+        self.assertTrue(all(report.ok for report in reports), reports)
+        self.assertEqual([report.source_id for report in reports], [source.id for source in self.sources])
+        first, second, third = diagnostics['worker_pids']
+        self.assertEqual(first, second)
+        self.assertNotEqual(second, third)
+        self.assertEqual(diagnostics['reused_tasks'], 1)
+
+    def test_reused_child_crash_preserves_previous_source_and_replaces_child(self):
+        Path(self.sources[1].uri).write_text('crash')
+        diagnostics = {}
+        with patch.dict(os.environ, {'PI_PDF_WORKER_REUSE': '1'}):
+            reports = self.run_workers(workers=1, diagnostics=diagnostics)
+        self.assertEqual(diagnostics['completed_sources'], 2)
+        self.assertEqual(reports[1].error_category, 'transient')
+        self.assertIn('exit_code=37', reports[1].error_message)
+        self.assertEqual([report.ok for report in reports], [True, False, True])
+        self.assertIsNotNone(self.cache.source_record(self.sources[0].id))
+        self.assertIsNone(self.cache.source_record(self.sources[1].id))
+        self.assertIsNotNone(self.cache.source_record(self.sources[2].id))
+
     def test_committed_pdf_is_available_to_streaming_consumer(self):
         seen = []
 

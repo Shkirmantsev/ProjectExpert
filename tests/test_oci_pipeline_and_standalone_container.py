@@ -315,19 +315,26 @@ class StandaloneContainerCapabilitiesTests(unittest.TestCase):
             payload={"jsonrpc": "2.0", "id": 4, "method": "skills/list"},
         )
         self.assertEqual(status, 200)
-        entry = skills["result"]["skills"][0]
-        self.assertEqual(entry["uri"], "skill://project-intelligence/SKILL.md")
-        self.assertEqual(entry["frontmatter"]["metadata"]["version"], "1.4.0")
-        for item in entry["resources"]:
-            status, resource = _http_json(
-                f"{base}/mcp", method="POST",
-                payload={"jsonrpc": "2.0", "id": 5, "method": "resources/read",
-                         "params": {"uri": item["uri"]}},
-            )
-            self.assertEqual(status, 200)
-            raw = resource["result"]["contents"][0]["text"].encode("utf-8")
-            self.assertEqual(item["size"], len(raw))
-            self.assertEqual(item["digest"], "sha256:" + hashlib.sha256(raw).hexdigest())
+        entries = {item["uri"]: item for item in skills["result"]["skills"]}
+        self.assertEqual(list(entries), [
+            "skill://project-intelligence/SKILL.md",
+            "skill://project-intelligence-research/SKILL.md",
+            "skill://project-intelligence-skill-improvement/SKILL.md",
+            "skill://project-intelligence-wiki/SKILL.md",
+        ])
+        self.assertEqual(entries["skill://project-intelligence/SKILL.md"]
+                         ["frontmatter"]["metadata"]["version"], manifest_data["skill"]["version"])
+        for entry in entries.values():
+            for item in entry["resources"]:
+                status, resource = _http_json(
+                    f"{base}/mcp", method="POST",
+                    payload={"jsonrpc": "2.0", "id": 5, "method": "resources/read",
+                             "params": {"uri": item["uri"]}},
+                )
+                self.assertEqual(status, 200)
+                raw = resource["result"]["contents"][0]["text"].encode("utf-8")
+                self.assertEqual(item["size"], len(raw))
+                self.assertEqual(item["digest"], "sha256:" + hashlib.sha256(raw).hexdigest())
 
         # 5. A2A Agent Card and tasks:send
         status, card_body = _http_json(f"{base}/.well-known/agent-card.json")

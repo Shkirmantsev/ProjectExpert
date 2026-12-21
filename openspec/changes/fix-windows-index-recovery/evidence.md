@@ -1,0 +1,25 @@
+# Incident review · 13–14 December 2026
+
+Source is the local, untracked `ProjectExpert_MIGRATION_ISSUES_analysis_2026-12-14_79f6292.md`, lines 1–173 (operator account) and 174 onward (prior analysis). This summary is self-contained. No live Windows session, installed files, image digest or raw telemetry were available for independent replay.
+
+Local feature/generate-init-project at bb327c1ca7e9720f97a1eeb7bfd3c53c808bd968. [GitHub comparison](https://github.com/Shkirmantsev/ProjectExpert/compare/bb327c1ca7e9720f97a1eeb7bfd3c53c808bd968...79f6292a8001eb7685d3a26196701c56f9db31ef) returned 29 commits ahead and an empty file list. References below are local. Kit 79f6292, reported image f4e96073… and locally patched scripts are separate identities. Do not infer installed code from branch name.
+
+## Failure sequence and confidence
+
+| ID | Reported observation | Local source evidence and limits |
+|---|---|---|
+| 25 | Following the 02:33 boot, native PID absent, host port 8769 refused from production, CPU health 200. 9,181/14,117 sources retained. | `pi_platform/core/orchestration/repository_indexing.py:615–624` converts a wrapped endpoint exception to one transient count. `core/sync/version_monitor.py:353–365` ends automatic retry at attempt five under a source label. Strong outage evidence, no trace proving the exact failed request. CPU health alone proves neither plan membership nor projector capability. |
+| 28 | Later 11:38 timeout during Compose wait. Second attempt left optional CPU worker Created. Patched Intel worker reportedly passed smoke on 8771. | `distribution/deployment/compose.ps1:500–575` configures the pool before optional startup, attempts previous-plan recovery when available, and may retire candidates in finally without proving container detachment. Lines 143–151 warn on optional failure. This later incident cannot explain the earlier reboot. Hyper-V timeout cause unknown. |
+| 22 | Identity failure also from administrator shell, interactive lookup later worked. | `native-process.ps1:60–110` validates path, root and start time. Different observation times cannot establish permissions, PID reuse or a process race. Capture the precise failing check. |
+| 21 | Restore appeared running for five minutes while refresh held the monitor. | `pi_platform/cli/main.py:2335–2378` and `core/sync/version_monitor.py:314,379–382` serialize both operations. Contention is supported, deadlock unproven. Cold import already requires resumable mode, no same-checkout handle and project-knowledge/manifests/portable-v2.json. Reindex exception falls through. Missing manifest, stale data and partial catch-up require separate evidence. |
+| 20 | Six samples included 1140% container CPU and several near idle. WSL exposed ~8.2 GiB. 25 PDF model loads reported. | `adapters/ingest/local_pipeline_driver.py:819–900` reserves all tokens for exclusive/PDF work and collects oldest pending first. Unknown or oversized estimates drain pending work. Check actual resolved families in `adapters/runtime/host_resources.py`. File extensions cannot prove a serial path. Samples cannot allocate wall time. |
+| 20 Java | 451 generated Java files reportedly degraded after worker exit −11. | `adapters/java/parser_subprocess.py:49–76` isolates the process. Capture signal and dependency versions. No evidence yet identifying the crashing native component. Preserve degraded text and distinguish from publication failure. |
+| 23 | Vulkan0 Iris Xe and Vulkan1 MX550, neither line indicates integrated type. | `setup-windows-accelerator.ps1:186–195` rejects markerless Intel. Removing that check alone can admit discrete AMD/Intel hardware. Smoke success does not prove pool throughput. |
+| 24 | Four pool threads on 16 CPUs. Local override 12 and two slots attempted. | `compose.ps1:117` rewrites the thread value. `adapters/retrieval/multi_endpoint_embedding_model.py:150–190,300–310` contains text reassignment and emergency logic. Verify actual route set and effective parallelism before changing defaults. |
+| 26–27 | 44/4,973 images, 896/102,727 embeddings at one snapshot. One primary slot, 14 threads, projector offload disabled. | `setup-windows-accelerator.ps1:374` strips worker projector. Primary handles media by accepted design. CPU encoder time, preparation, transfer and inference must be timed separately. 37% average GPU activity cannot establish capacity for two slots on 2 GiB. |
+
+Paths abbreviated above are relative to pi_platform or distribution/deployment. The reported 90% is a ceiling (14 one-thread workers at capacity 16), never a utilization target. The remaining 14 UI errors need category-level reconciliation. Do not attribute all to the outage.
+
+## Data guard
+
+`pi_platform/adapters/retrieval/llama_cpp_embedding_model.py:13–15,389–410` validates 768 raw values and normalizes a profile-sized prefix (normally 512). 755 is unresolved. Record lengths at decoder, profile, stored row and portable manifest with model digest. Float32 affects precision only. Never pad, silently truncate an unexpected response or mix namespaces.

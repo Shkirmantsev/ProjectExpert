@@ -5,6 +5,7 @@ import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
@@ -87,8 +88,37 @@ def _allowed(relative):
     )
 
 
+_GRAPH_SHARD = re.compile(r'indexes/graph/[0-9a-f]{64}/(?:nodes|edges)/[0-9a-f]{2}/shard[.]jsonl')
+_GRAPH_MANIFEST = re.compile(r'indexes/graph/[0-9a-f]{64}/ready[.]json')
+_EXACT_ARTIFACT = re.compile(r'indexes/exact/[0-9a-f]{64}[.]sqlite')
+
+
+def _checkpoint_artifacts(root):
+    """Use published pointers only; leave legacy checkpoint layout intact."""
+    state = root / 'indexing-state.sqlite'
+    if not state.is_file() or state.is_symlink() or state.stat().st_nlink != 1:
+        return None
+    with closing(sqlite3.connect(state.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='artifact_manifests'").fetchone():
+            return None
+        active = db.execute("SELECT value FROM schema_meta WHERE key='active_job'").fetchone()
+        if active is None:
+            return None
+        kept = {}
+        for name, path in db.execute("""SELECT artifact_name, relative_path FROM artifact_manifests
+            WHERE state='ready' AND generation IN (
+                SELECT value FROM schema_meta WHERE key IN ('active_job', 'previous_job')
+                UNION SELECT job_id FROM publication_intents WHERE state='prepared')"""):
+            if name == 'graph' and _GRAPH_MANIFEST.fullmatch(path):
+                kept.setdefault('graph', set()).add(PurePosixPath(path).parent.name)
+            elif name == 'exact' and _EXACT_ARTIFACT.fullmatch(path):
+                kept.setdefault('exact', set()).add(PurePosixPath(path).name)
+        return kept
+
+
 def _files(root):
-    selected = []
+    selected, graph_links = [], {}
+    kept = _checkpoint_artifacts(root) or {}
     for name in sorted(DERIVED_FILES | DERIVED_TREES):
         path = root / name
         if path.is_symlink():
@@ -97,12 +127,26 @@ def _files(root):
         for candidate in candidates:
             if candidate.is_symlink():
                 raise CheckpointError('Linked runtime artifact')
-            if candidate.is_file():
-                rel = candidate.relative_to(root).as_posix()
-                if _allowed(rel):
-                    if candidate.stat().st_nlink != 1:
-                        raise CheckpointError('Hard-linked runtime artifact')
-                    selected.append(candidate)
+            if not candidate.is_file():
+                continue
+            relative = candidate.relative_to(root)
+            if not _allowed(relative.as_posix()):
+                continue
+            stat = candidate.stat()
+            if stat.st_nlink != 1:
+                if not _GRAPH_SHARD.fullmatch(relative.as_posix()):
+                    raise CheckpointError('Hard-linked runtime artifact')
+                key = (stat.st_dev, stat.st_ino)
+                count, links = graph_links.get(key, (0, stat.st_nlink))
+                if links != stat.st_nlink:
+                    raise CheckpointError('Runtime artifact links changed during checkpoint')
+                graph_links[key] = (count + 1, links)
+            parts = relative.parts
+            if len(parts) >= 3 and parts[0] == 'indexes' and parts[1] in kept and parts[2] not in kept[parts[1]]:
+                continue
+            selected.append(candidate)
+    if any(count != links for count, links in graph_links.values()):
+        raise CheckpointError('Graph shard has a hard link outside the workspace indexes')
     return selected
 
 

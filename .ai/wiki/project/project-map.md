@@ -57,7 +57,7 @@ maintenance:
   change delivers the Phase 1 implementation.
 - [Architecture baseline](../../../project-intelligence-platform-architecture-v0.8.md):
   v0.8 platform architecture.
-- [AI task handoffs](task-handoff.md): durable active-task context
+- Local AI task handoff guidance: durable active-task context
   and empty-dialog resume lifecycle.
 
 ## Build and test entry points
@@ -93,10 +93,10 @@ maintenance:
 
 ## Important configuration
 
-- [`.env.example`](../../../.env.example) documents supported local
+- The local `.env.example` documents supported local
   configuration; `.env` contains private machine settings.
 - [`Makefile`](../../../Makefile) wraps the CLI and optional service commands.
-- [`.harness/runtime.json`](../../../.harness/runtime.json) sets goal-loop
+- The local `.harness/runtime.json` sets goal-loop
   budgets and routing profile limits.
 - Canonical skills live under [`.agents/skills/`](../../../.agents/skills/).
 

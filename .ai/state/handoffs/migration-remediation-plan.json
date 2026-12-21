@@ -1,0 +1,59 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [
+    "MIGRATION_ISSUES_EXTENDED.md"
+  ],
+  "decisions": [
+    "Preserve accepted token semantics and gate format and throughput changes on measured evidence"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Drafted staged remediation, compatibility and rollback plan"
+    ],
+    "todo": [
+      "Validate final Markdown and report artifact"
+    ]
+  },
+  "resume": {
+    "next_action": "Draft staged remediation and acceptance matrix",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "continue",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-05T15:01:09+00:00",
+    "id": "migration-remediation-plan",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-05T15:06:51+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Map every reported issue to current evidence, phased work, verification and rollback"
+    ],
+    "goal": "Produce a root migration remediation plan for independent review",
+    "openspec_change": "",
+    "status": "verifying"
+  },
+  "verification": {
+    "passed": [
+      "OpenSpec check passed with 99 validated items",
+      "Focused baseline completed: 163 passed, 1 skipped with local socket access"
+    ],
+    "pending": []
+  },
+  "working_set": [
+    {
+      "path": "MIGRATION_REMEDIATION_PLAN.md",
+      "sha256": "66b4d73026d24dbc1d04c8a8e6dc7d7a830899a11eb43025d77c26208a6e4119"
+    }
+  ]
+}

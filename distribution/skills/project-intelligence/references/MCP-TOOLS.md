@@ -324,6 +324,18 @@ Typed errors:
 
 ## Resources
 
+Use `skills/list` to discover the product catalog, `skills/get` to inspect
+a skill's version and resource digests, and `resources/read` to read its
+instructions. Standard `resources/list` provides discovery for clients without
+the Skills extension. The extra product workflows ship as
+`skill://project-intelligence-wiki/SKILL.md`,
+`skill://project-intelligence-research/SKILL.md`, and
+`skill://project-intelligence-skill-improvement/SKILL.md`.
+
+The Wiki API supports validated writes and explicit retirement text. Physical
+page removal uses a reviewed target-repository edit because the Wiki API has no
+delete method. The MCP catalog has no write method.
+
 Resources are exposed under the §38 distribution URI
 namespace:
 

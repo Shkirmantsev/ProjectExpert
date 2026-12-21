@@ -374,6 +374,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reindex_parser.add_argument("--target", type=Path, default=Path("."),
                                 help="target repository root (default: current directory)")
+    indexing = sub.add_parser("indexing", help="control background indexing on the local server")
+    indexing.add_argument("action", choices=("status", "pause", "unpause", "resume"))
+    indexing.add_argument("--port", type=int, default=DEFAULT_UI_PORT)
+    prune = sub.add_parser("indexing-artifacts", help="plan pruning obsolete derived indexes with serving stopped")
+    prune.add_argument("--target", type=Path, default=Path("."))
+    prune.add_argument("--cache-root", type=Path, default=DEFAULT_RUNTIME_CACHE)
+    prune.add_argument("--apply", action="store_true", help="remove obsolete files after stopping serving processes")
     source_failures = sub.add_parser(
         "source-failures", help="show the private report from the last repository source pass",
     )
@@ -1192,6 +1199,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             service=service,
             readiness=readiness,
             cache_root=cache_root,
+            interrupt_event=monitor.refresh_cancelled,
         )
         first_refresh = False
         print(json.dumps({"status": "ready", **summary}), flush=True)
@@ -1206,6 +1214,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     def execute_admin_job(kind, details):
         if kind == "reindex":
+            if monitor.indexing_control_status()['paused']:
+                raise RuntimeError('Indexing is paused. Unpause indexing before requesting an update.')
             try:
                 # Use the monitor's serialized refresh/publication path. A direct
                 # bootstrap here left its baseline stale and scheduled another
@@ -1237,7 +1247,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                     server.refresh_requested()
                 raise
         elif kind == 'knowledge.restore':
-            return _restore_served_target(knowledge_sync, monitor, service._retrieval)
+            status = details.get('_status')
+            return _restore_served_target(knowledge_sync, monitor, service._retrieval,
+                interrupt=details.get('interrupt', False),
+                on_wait=(lambda: status('Restore waiting for the active indexing operation to finish or yield')) if status else None,
+                on_start=(lambda: status('Verifying and restoring saved index')) if status else None)
         elif kind == 'knowledge.export':
             return knowledge_sync.export()
         elif kind == 'knowledge.publish':
@@ -1258,10 +1272,39 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         authenticated_operator=bool(server.token), local_operator=not server.token)
     server.admin_routes.knowledge_sync = knowledge_sync
     server.admin_routes.job_executor = execute_admin_job
+    def record_unchanged_workspace(current):
+        from ..core.sync.workspace_sync_contract import WorkspaceSyncFence
+        from ..core.sync.version_monitor import read_project_version
+        from ..core.runtime.runtime_checkpoint import atomic_json
+
+        fence = WorkspaceSyncFence(target)
+        workspace = fence.committed()
+        active = service._retrieval.handle
+        marker = cache_root / 'workspace-index.json'
+        if workspace is None or active is None or active.version is None:
+            return
+        try:
+            if json.loads(marker.read_text(encoding='utf-8')).get('sync_generation') == workspace['generation']:
+                return
+        except (OSError, ValueError):
+            pass
+        with fence.lease() as verified:
+            if read_project_version(target, cache_root=cache_root) == current:
+                atomic_json(marker, {'sync_generation': verified['generation'],
+                                     'index_generation': active.version.active_index_generation})
+
     monitor = PollingProjectVersionMonitor(
         target, on_change=refresh, on_error=failed, cache_root=cache_root,
         debounce_seconds=int(os.environ.get("PI_REFRESH_DEBOUNCE_SECONDS", "5")),
+        on_unchanged=record_unchanged_workspace,
     )
+    server.indexing_control = monitor
+    server.source_exclusion_cache = cache_root
+    if monitor.indexing_control_status()["paused"]:
+        readiness.end_refresh()
+    server.admin_routes.interrupt_refresh = monitor.interrupt_refresh
+    server.admin_routes.restore_progress_supported = True
+    server.admin_routes.indexing_retry_status = monitor.indexing_retry_status
     server.refresh_requested = monitor.request_refresh
     server.start_background()
     print(json.dumps({
@@ -1424,14 +1467,22 @@ def _cmd_package_plugins(args: argparse.Namespace) -> int:
             "error": f"canonical skill not found under {skills_root!r}",
         }), file=sys.stderr)
         return 2
-    skill_md = skills_root / "project-intelligence" / "SKILL.md"
-    skill_sha = hashlib.sha256(skill_md.read_bytes()).hexdigest()
+    from ..mcp.server import DEFAULT_SERVER_IDENTITY
+    from ..mcp.skill_plane import SkillDistributionPlane
+
+    catalog = SkillDistributionPlane(skills_root=skills_root)
+    primary_uri = "skill://project-intelligence/SKILL.md"
+    entry = catalog.get_skill(primary_uri)
+    frontmatter = entry["frontmatter"]
+    skill_digest = next(resource["digest"] for resource in entry["resources"]
+                        if resource["uri"] == primary_uri)
     release = ReleaseInputSet(
-        skill_version="1.0.0",
-        skill_sha256=skill_sha,
-        mcp_api_range=">=1.3.0 <2.0.0",
-        license="Apache-2.0",
-        server_version="0.8.0",
+        skill_version=frontmatter["metadata"]["version"],
+        skill_sha256=skill_digest.removeprefix("sha256:"),
+        mcp_api_range=frontmatter["metadata"]["mcp-api"],
+        license=frontmatter["license"],
+        server_version=DEFAULT_SERVER_IDENTITY["serverVersion"],
+        server_license=DEFAULT_SERVER_IDENTITY["license"],
         mcp_endpoint="http://127.0.0.1:8765/mcp",
         okf_profile_versions=("0.2",),
         source_repository="https://github.com/Shkirmantsev/ProjectExpert",
@@ -2332,7 +2383,7 @@ def _local_hf_snapshot(model_id: str) -> Optional[Path]:
         return snapshot if snapshot.is_dir() else None
 
 
-def _restore_served_target(knowledge_sync, monitor, retrieval):
+def _restore_served_target(knowledge_sync, monitor, retrieval, **coordination):
     """Run explicit restore without requesting the monitor's normal build."""
     from ..core.sync.version_monitor import ProjectVersionState
     from ..ports import RuntimeNotReadyError
@@ -2350,7 +2401,7 @@ def _restore_served_target(knowledge_sync, monitor, retrieval):
         version = retrieval.version
         return result, ProjectVersionState(version.head, version.branch, version.working_tree_fingerprint)
 
-    return monitor.restore(restore)
+    return monitor.restore(restore, **coordination)
 
 
 def _refresh_served_target(target, *, service, readiness, cache_root, **selection):
@@ -2359,13 +2410,19 @@ def _refresh_served_target(target, *, service, readiness, cache_root, **selectio
 
     handle = service._retrieval.handle
     same_checkout = handle is not None and service._retrieval._same_checkout(handle.version)
-    if (not same_checkout and os.environ.get('PI_INDEX_ENGINE', 'resumable') == 'resumable'
-            and (target / 'project-knowledge/manifests/portable-v2.json').is_file()):
+    if same_checkout:
+        restore_decision = 'same-checkout'
+    elif os.environ.get('PI_INDEX_ENGINE', 'resumable').strip().lower() != 'resumable':
+        restore_decision = 'legacy-engine'
+    elif not (target / 'project-knowledge/manifests/portable-v2.json').is_file():
+        restore_decision = 'manifest-missing'
+    else:
+        restore_decision = 'partial-catchup'
         try:
             restored = _bootstrap_and_index_target(target, service=service, readiness=readiness,
                 cache_root=cache_root, restore_only=True, restore_partial=True, **selection)
         except RestoreRequiresReindex:
-            pass
+            restore_decision = "snapshot-incompatible"
         else:
             runtime = service._retrieval.runtime
             if runtime.extra['portable_catchup'] is None:
@@ -2375,9 +2432,13 @@ def _refresh_served_target(target, *, service, readiness, cache_root, **selectio
                 execution = apply_selection(cache_root, restored['active_model'], restored['device'])
                 if execution is not None:
                     runtime.extra['managed_execution'] = execution
+                restored['restore_decision'] = 'complete-import'
                 return restored
-    return _bootstrap_and_index_target(target, service=service, readiness=readiness,
-                                       cache_root=cache_root, **selection)
+    print(json.dumps({"status": "restore-decision", "reason": restore_decision}), flush=True)
+    result = _bootstrap_and_index_target(target, service=service, readiness=readiness,
+                                         cache_root=cache_root, **selection)
+    result['restore_decision'] = restore_decision
+    return result
 
 
 def _bootstrap_and_index_target(
@@ -2390,11 +2451,13 @@ def _bootstrap_and_index_target(
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
     restore_partial: bool = False,
+    interrupt_event=None,
 ) -> dict:
     """Serialize a complete candidate build and fail closed until publication."""
     import hashlib
     from dataclasses import replace
     from ..core.sync import ProjectLock
+    from ..core.ingest.failures import RefreshInterrupted
     from ..core.sync.restore_contract import RestoreRequiresReindex
     from ..core.sync.readiness import DefaultKnowledgeReadiness
     from ..adapters.ui.composition import persist_readiness
@@ -2420,6 +2483,7 @@ def _bootstrap_and_index_target(
                     result = _bootstrap_and_index_target_locked(
                         target, model_alias=model_alias, device=device,
                         service=service, readiness=readiness, cache_root=cache_root, restore_only=restore_only, restore_partial=restore_partial,
+                        interrupt_event=interrupt_event,
                     )
                     if workspace is not None:
                         from ..core.runtime.runtime_checkpoint import atomic_json
@@ -2428,7 +2492,7 @@ def _bootstrap_and_index_target(
                             "index_generation": result["active_index_generation"],
                         })
                     return result
-        except RestoreRequiresReindex:
+        except (RestoreRequiresReindex, RefreshInterrupted):
             # Expected for incomplete snapshots. Keep the last published
             # generation and its readiness state available.
             raise
@@ -2462,6 +2526,7 @@ def _bootstrap_and_index_target_locked(
     cache_root: Optional[Path] = None,
     restore_only: bool = False,
     restore_partial: bool = False,
+    interrupt_event=None,
 ) -> dict:
     """Execute the full target bootstrap: settings → hydrate/reconcile →
     incremental source discovery → retrieval runtime composition →
@@ -2551,7 +2616,7 @@ def _bootstrap_and_index_target_locked(
     settings = _dc_replace(load_retrieval_settings(target), bootstrap_state="indexing")
     save_retrieval_settings(settings, target)
 
-    discovery = RepositorySourceDiscovery()
+    discovery = RepositorySourceDiscovery.for_cache(cache_root)
     inv_path = cache_root / "source-inventory.json"
     prev_inv = discovery.load(inv_path)
     fresh_inv = discovery.discover(target)
@@ -2565,7 +2630,7 @@ def _bootstrap_and_index_target_locked(
             target=target, cache_root=cache_root, inventory=merged_inv,
             previous_inventory=prev_inv, settings=settings, restore_only=restore_only, restore_partial=restore_partial,
             previous_sparse=previous_runtime.sparse_index if previous_runtime is not None else None,
-            managed_execution=managed_execution,
+            managed_execution=managed_execution, interrupt_event=interrupt_event,
             cli_overrides={
                 **operator_overrides,
                 **({"embedding_model": model_alias} if model_alias else {}),
@@ -2579,6 +2644,9 @@ def _bootstrap_and_index_target_locked(
             # never re-read here and accidentally swallow a later source edit.
             exc.candidate_state = before
         raise
+    if interrupt_event is not None and interrupt_event.is_set():
+        from ..core.ingest.failures import RefreshInterrupted
+        raise RefreshInterrupted()
     runtime.extra['reconciled_stale_ids'] = tuple(sorted(set(hydrate_report.stale_fact_ids)
         | set(transient_readiness._reconcile_report.stale_fact_ids)))
     if managed_execution is not None:
@@ -2781,10 +2849,39 @@ def _cmd_source_failures(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_indexing_artifacts(args: argparse.Namespace) -> int:
+    from ..adapters.runtime.generation_gc import collect_search_artifacts
+
+    result = collect_search_artifacts(_resolve_cache_root(args), apply=args.apply)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _cmd_indexing(args: argparse.Namespace) -> int:
+    import http.client
+
+    headers = {'Content-Type': 'application/json'}
+    token = os.environ.get('PI_UI_TOKEN')
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    method = 'GET' if args.action == 'status' else 'PUT'
+    body = None if method == 'GET' else json.dumps({'paused': args.action == 'pause'})
+    connection = http.client.HTTPConnection('127.0.0.1', args.port, timeout=10)
+    try:
+        connection.request(method, '/api/v1/admin/indexing', body=body, headers=headers)
+        response = connection.getresponse()
+        print(response.read(65536).decode('utf-8'))
+        return 0 if response.status == 200 else 1
+    finally:
+        connection.close()
+
+
 def _cmd_reindex(args: argparse.Namespace) -> int:
     """Incrementally discover, reconcile, and reindex a target repository."""
 
     target = Path(getattr(args, "target", Path("."))).resolve()
+    if (target / DEFAULT_RUNTIME_CACHE / 'config/indexing-paused.json').is_file():
+        raise RuntimeError('Indexing is paused. Unpause indexing before requesting an update.')
     summary = _bootstrap_and_index_target(target)
     print(json.dumps(summary, indent=2))
     return 0
@@ -3097,6 +3194,8 @@ _DISPATCH.update(
         "inference": _cmd_inference,
         "chat": _cmd_chat,
         "reindex": _cmd_reindex,
+        "indexing": _cmd_indexing,
+        "indexing-artifacts": _cmd_indexing_artifacts,
         "source-failures": _cmd_source_failures,
         "doctor": _cmd_doctor,
     }

@@ -1,0 +1,51 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Diagnosed CI failures: reproduced RC-1 (usearch test) in a minimal CI-like venv",
+      "Wrote CI_FAILURE_REPORT.md with confirmed facts, ranked hypotheses and fixes"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-10T06:59:51+00:00",
+    "id": "verify-embedding-hardening",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-10T20:30:52+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Each of M1, m2-m9, n1-n3 verified as fixed or not, with evidence; new regressions identified"
+    ],
+    "goal": "Verify commit c024598 fixes the findings from the multi-device embedding review",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "RC-1 reproduced: exactly 1 error of 2236 tests in a minimal venv (PyYAML+pillow only)",
+      "Clean c024598 worktree passes 2236 tests in the full venv",
+      "test_deployment_launchers.ps1 passes under pwsh 7.4.6 on Linux; 0 PowerShell parse errors",
+      "GitHub job logs are not accessible (403 admin rights required) - RC-2 not reproducible"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

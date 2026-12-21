@@ -1,0 +1,49 @@
+{
+  "budgets": {
+    "steps_max": 120,
+    "steps_used": 0
+  },
+  "context": [],
+  "decisions": [
+    "Actual folders on the Windows workstation were not observed"
+  ],
+  "progress": {
+    "blocked": [],
+    "done": [
+      "Reviewed storage paths and verified bind/volume target configuration from source"
+    ],
+    "todo": []
+  },
+  "resume": {
+    "next_action": "",
+    "prerequisites": []
+  },
+  "runtime": {
+    "last_failure_fingerprint": "",
+    "next_decision": "stop",
+    "no_progress_windows": 0,
+    "repeated_failure_count": 0
+  },
+  "schema_version": "1.0",
+  "session": {
+    "created_at": "2026-12-08T23:10:19+00:00",
+    "id": "verify-production-wiki-location",
+    "project": "ProjectExpert",
+    "updated_at": "2026-12-08T23:11:22+00:00"
+  },
+  "task": {
+    "acceptance": [
+      "Exercise production Wiki write and index lifecycle on a fresh repository without a development harness"
+    ],
+    "goal": "Verify where a clean deployment stores curated Wiki pages and their retrieval data",
+    "openspec_change": "",
+    "status": "complete"
+  },
+  "verification": {
+    "passed": [
+      "Standalone init, MCP page create/update, restart and incremental search on clean Git repository: exactly one Markdown page under project-knowledge/wiki, embeddings SQLite in cache and no .ai or cached Markdown Wiki"
+    ],
+    "pending": []
+  },
+  "working_set": []
+}

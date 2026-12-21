@@ -14,8 +14,10 @@ on:
       - 'tests/windows_container_cuda.ps1'
       - 'tests/windows_native_cuda.ps1'
       - 'tests/windows_native_routing.ps1'
+      - 'tests/windows_index_recovery.ps1'
       - 'tests/powershell_native_probe.ps1'
       - 'scripts/test_windows_acceptance.ps1'
+      - 'scripts/test_deployment_launchers.ps1'
       - '.github/workflows/verify-asset-pack.yml'
   pull_request:
     paths:
@@ -31,8 +33,10 @@ on:
       - 'tests/windows_container_cuda.ps1'
       - 'tests/windows_native_cuda.ps1'
       - 'tests/windows_native_routing.ps1'
+      - 'tests/windows_index_recovery.ps1'
       - 'tests/powershell_native_probe.ps1'
       - 'scripts/test_windows_acceptance.ps1'
+      - 'scripts/test_deployment_launchers.ps1'
       - '.github/workflows/verify-asset-pack.yml'
   workflow_dispatch:
 permissions:

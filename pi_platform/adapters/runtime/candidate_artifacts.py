@@ -18,6 +18,10 @@ def atomic_bytes(path, data):
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+    _sync_parent(path)
+
+
+def _sync_parent(path):
     if os.name == 'posix':
         fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -146,7 +150,7 @@ def build_exact(path, documents, fingerprint, *, previous_path=None, batch_size=
     return SqliteFtsFullTextIndex(db_path=str(path))
 
 
-def build_graph_shards(graph, entities, relations, *, progress=None):
+def build_graph_shards(graph, entities, relations, *, previous_root=None, progress=None):
     """Write each deterministic shard once; restart checks bytes before reuse."""
     from pi_platform.core.canonical.value_types import to_canonical_json
     groups = {}
@@ -166,7 +170,24 @@ def build_graph_shards(graph, entities, relations, *, progress=None):
         digest = hashlib.sha256(payload).hexdigest()
         path = graph.root / relative
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            atomic_bytes(path, payload)
+            previous = previous_root / relative if previous_root is not None else None
+            linked = False
+            # The edge index has a mutable append API; share only the
+            # immutable candidate shards, whose writer uses atomic replace.
+            if (not path.exists() and relative != 'edge-index.jsonl'
+                    and previous is not None and previous.is_file()
+                    and not previous.is_symlink() and previous.resolve() == previous
+                    and previous.stat().st_size == len(payload)
+                    and previous.read_bytes() == payload):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(previous, path)
+                    _sync_parent(path)
+                    linked = True
+                except OSError:
+                    pass  # Filesystems without hard links keep the same contents.
+            if not linked:
+                atomic_bytes(path, payload)
         checksums[relative] = digest
         if progress:
             progress(count, len(groups))

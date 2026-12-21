@@ -50,6 +50,54 @@ class RuntimeCheckpointTests(unittest.TestCase):
         (self.cache / 'home' / 'secret').write_text('never-export')
         self.destination = self.root / 'backup'
 
+    def test_checkpoint_retains_only_current_and_previous_search_artifacts(self):
+        from pi_platform.adapters.runtime.sqlite_ingestion_cache import SqliteIngestionCache
+
+        cache = SqliteIngestionCache(self.cache / 'indexing-state.sqlite')
+        cache.close()
+        with closing(sqlite3.connect(self.cache / 'indexing-state.sqlite')) as db, db:
+            db.execute("INSERT INTO schema_meta VALUES ('active_job', 'active')")
+            db.execute("INSERT INTO schema_meta VALUES ('previous_job', 'previous')")
+            shards = []
+            for sequence, job in enumerate(('previous', 'active', 'obsolete'), 1):
+                db.execute('INSERT INTO index_jobs VALUES (?,?,?,?,?,?,?)',
+                           (job, 'profile', sequence if job != 'obsolete' else 0, 'published', None, 1, 1))
+                generation = str(sequence) * 64
+                graph = f'indexes/graph/{generation}/ready.json'
+                exact = f'indexes/exact/{generation}.sqlite'
+                for name, relative in [('graph', graph), ('exact', exact)]:
+                    path = self.cache / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'fixture artifact')
+                    db.execute('INSERT INTO artifact_manifests VALUES (?,?,?,?,?,?,?,?)',
+                               (job, name, name, generation, relative, 'hash', 1, 'ready'))
+                shard = (self.cache / graph).parent / 'nodes/00/shard.jsonl'
+                shard.parent.mkdir(parents=True)
+                if shards:
+                    os.link(shards[0], shard)
+                else:
+                    shard.write_bytes(b'identical graph data')
+                shards.append(shard)
+        RuntimeCheckpointService(self.cache).create(self.destination)
+        files = verify_checkpoint(self.destination)['files']
+        self.assertIn('indexes/exact/' + '1' * 64 + '.sqlite', files)
+        self.assertIn(shards[1].relative_to(self.cache).as_posix(), files)
+        self.assertNotIn(shards[2].relative_to(self.cache).as_posix(), files)
+        self.assertNotIn('indexes/exact/' + '3' * 64 + '.sqlite', files)
+        self.assertTrue(shards[2].is_file())
+        os.link(shards[0], self.root / 'external-link')
+        with self.assertRaisesRegex(CheckpointError, 'outside the workspace indexes'):
+            RuntimeCheckpointService(self.cache).create(self.root / 'rejected')
+        (self.root / 'external-link').unlink()
+        from pi_platform.adapters.runtime.generation_gc import collect_search_artifacts
+        plan = collect_search_artifacts(self.cache)
+        self.assertEqual(plan['files'], 3)
+        self.assertTrue(shards[2].is_file())
+        self.assertEqual(collect_search_artifacts(self.cache, apply=True)['files'], 3)
+        self.assertFalse(shards[2].exists())
+        self.assertTrue(shards[0].samefile(shards[1]))
+        self.assertEqual(collect_search_artifacts(self.cache, apply=True)['files'], 0)
+
     def test_complete_artifacts_and_online_sqlite_snapshot_omit_credentials(self):
         RuntimeCheckpointService(self.cache).create(self.destination)
         manifest = verify_checkpoint(self.destination, profile='profile')

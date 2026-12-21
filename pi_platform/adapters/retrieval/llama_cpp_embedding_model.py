@@ -17,6 +17,7 @@ profile's 512 dimensions and re-normalises afterwards.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import base64
 import http.client
 import ipaddress
@@ -25,6 +26,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -152,7 +154,15 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                 native = False
             if not native:
                 raise EmbeddingModelError("Tokenless embeddings require a verified private route")
+        # Only the managed primary inherits the launcher's effective slot count.
+        slots = os.environ.get("PI_NATIVE_MEDIA_SLOTS", "1") if endpoint is None else "1"
+        if slots not in {"1", "2"}:
+            raise EmbeddingEndpointError("PI_NATIVE_MEDIA_SLOTS must be 1 or 2",
+                                         reason="configuration", retryable=False)
+        self.media_slots = int(slots)
+        self._media_capacity = BoundedSemaphore(self.media_slots)
         self.timeout = timeout
+        self._calls_lock = Lock()
         self._calls = 0
         self._ready = False
         self._modalities: frozenset[str] | None = None
@@ -160,7 +170,7 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
 
     # -- transport ---------------------------------------------------------
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, *, timeout=None):
         try:
             headers = {"Content-Type": "application/json"}
             if self.auth != "none":
@@ -177,7 +187,7 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             handlers = [_NoRedirect()]
             if os.environ.get("PI_LLAMA_DIRECT") == "1":
                 handlers.append(urllib.request.ProxyHandler({}))
-            with urllib.request.build_opener(*handlers).open(req, timeout=self.timeout) as response:
+            with urllib.request.build_opener(*handlers).open(req, timeout=self.timeout if timeout is None else timeout) as response:
                 raw = response.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw) > _MAX_RESPONSE_BYTES:
                     raise ValueError("embedding response exceeds size limit")
@@ -186,19 +196,41 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             if path == "/v1/embeddings" and exc.code in {400, 413, 422}:
                 raise _BatchCapacityError("GGUF runtime rejected embedding batch capacity or input") from exc
             self._ready = False
-            error_type = EmbeddingEndpointError if exc.code >= 500 or exc.code == 429 else EmbeddingModelError
-            raise error_type(f"GGUF runtime returned HTTP {exc.code}") from exc
+            retryable = exc.code >= 500 or exc.code == 429
+            reason = "authentication" if exc.code in {401, 403} else f"http-{exc.code}"
+            raise EmbeddingEndpointError(f"GGUF runtime returned HTTP {exc.code}",
+                                         reason=reason, retryable=retryable,
+                                         recovery_probe=self._probe_recovery if retryable else None) from exc
         except (OSError, ValueError, http.client.HTTPException) as exc:
             # Never include headers, tokens, remote error bodies or query text.
             self._ready = False
+            cause = getattr(exc, "reason", exc)
+            if isinstance(cause, ConnectionRefusedError):
+                reason = "connection-refused"
+            elif isinstance(cause, TimeoutError):
+                reason = "timeout"
+            elif isinstance(exc, ValueError):
+                reason = "invalid-response-or-configuration"
+            else:
+                reason = "transport-error"
+            retryable = not isinstance(exc, ValueError)
             raise EmbeddingEndpointError(
-                "GGUF runtime unavailable or invalid "
-                f"({type(exc).__name__}); start the selected accelerator deployment"
+                f"GGUF runtime failure ({reason}); verify the selected accelerator deployment",
+                reason=reason, retryable=retryable,
+                recovery_probe=self._probe_recovery if retryable else None,
             ) from exc
+
+    def _probe_recovery(self):
+        """Check authenticated model identity without generating an embedding."""
+        try:
+            self._load_runtime_identity(refresh=True, timeout=min(self.timeout, 3))
+        except EmbeddingModelError:
+            return False
+        return True
 
     # -- capabilities ------------------------------------------------------
 
-    def _load_runtime_identity(self, *, refresh=False) -> frozenset[str]:
+    def _load_runtime_identity(self, *, refresh=False, timeout=None) -> frozenset[str]:
         """Read the runtime's advertised model identity and modalities.
 
         The result is cached for the lifetime of the adapter: the runtime is
@@ -209,7 +241,8 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
 
         if self._modalities is not None and not refresh:
             return self._modalities
-        models = self._request("/v1/models")
+        models = (self._request("/v1/models") if timeout is None
+                  else self._request("/v1/models", timeout=timeout))
         try:
             entries = models["data"]
             identities = set()
@@ -229,11 +262,13 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                         )
         except (KeyError, TypeError) as exc:
             self._ready = False
-            raise EmbeddingModelError("Invalid GGUF model identity response") from exc
+            raise EmbeddingEndpointError("Invalid GGUF model identity response",
+                                         reason="invalid-identity", retryable=False) from exc
         if self.runtime_alias not in identities:
             self._ready = False
-            raise EmbeddingModelError(
-                "GGUF runtime model identity differs from the selected pinned GGUF profile"
+            raise EmbeddingEndpointError(
+                "GGUF runtime model identity differs from the selected pinned GGUF profile",
+                reason="profile-mismatch", retryable=False,
             )
         if not modalities:
             # A runtime that does not advertise its input modalities is
@@ -307,6 +342,15 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
     # -- port surface ------------------------------------------------------
 
     def embed_requests(self, requests):
+        return self.embed_document_requests(requests)
+
+    def embed_document_requests(self, requests, *, cancellation=None):
+        def check_cancelled():
+            if cancellation is not None and cancellation.is_cancelled():
+                from concurrent.futures import CancelledError
+                raise CancelledError()
+
+        check_cancelled()
         if not requests:
             return []
         modalities = self._load_runtime_identity()
@@ -326,6 +370,7 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
         def text_batches():
             batch, positions, total_tokens = [], [], 0
             for index in text_positions:
+                check_cancelled()
                 text, tokens = self._prepare_input(requests[index])
                 if batch and (len(batch) >= self._batch_size or total_tokens + tokens > self._max_batch_tokens):
                     yield positions, batch
@@ -336,17 +381,41 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             if batch:
                 yield positions, batch
 
+        def embed_media(index):
+            with self._media_capacity:
+                check_cancelled()
+                request = requests[index]
+                text, _ = self._prepare_input(request)
+                media = self._media_part(request)
+                return self._embed_group([{"content": [{"type": "text", "text": text}, media]}], check_cancelled)[0]
+
+        if self.media_slots == 2 and len(media_positions) > 1:
+            # At most two prepared media inputs and HTTP requests are retained.
+            # Keep each server request a singleton and preserve original order.
+            media_groups = [media_positions[i:i + 2] for i in range(0, len(media_positions), 2)]
+            output = [None] * len(requests)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for text_batch, group in zip_longest(text_batches(), media_groups):
+                    if text_batch is not None:
+                        positions, batch = text_batch
+                        check_cancelled()
+                        for index, vector in zip(positions, self._embed_group(batch, check_cancelled), strict=True):
+                            output[index] = vector
+                    if group:
+                        for index, vector in zip(group, pool.map(embed_media, group), strict=True):
+                            output[index] = vector
+            self._ready = True
+            return output
+
         output = [None] * len(requests)
         for text_batch, media_index in zip_longest(text_batches(), media_positions):
             if text_batch is not None:
                 positions, batch = text_batch
-                for index, vector in zip(positions, self._embed_group(batch), strict=True):
+                check_cancelled()
+                for index, vector in zip(positions, self._embed_group(batch, check_cancelled), strict=True):
                     output[index] = vector
             if media_index is not None:
-                request = requests[media_index]
-                text, _ = self._prepare_input(request)
-                media = self._media_part(request)
-                output[media_index] = self._embed_group([{"content": [{"type": "text", "text": text}, media]}])[0]
+                output[media_index] = embed_media(media_index)
         self._ready = True
         return output
 
@@ -374,7 +443,9 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             raise EmbeddingInputError("embedding input exceeds token limit; project it into smaller segments")
         return text, tokens
 
-    def _embed_group(self, inputs):
+    def _embed_group(self, inputs, check_cancelled=None):
+        if check_cancelled is not None:
+            check_cancelled()
         try:
             result = self._request("/v1/embeddings", {
                 "model": self.runtime_alias, "input": inputs, "encoding_format": "float",
@@ -385,7 +456,8 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
                     raise EmbeddingInputError("GGUF runtime rejected the media input") from None
                 raise EmbeddingModelError("embedding input rejected; project it into smaller segments") from None
             middle = len(inputs) // 2
-            return self._embed_group(inputs[:middle]) + self._embed_group(inputs[middle:])
+            return (self._embed_group(inputs[:middle], check_cancelled)
+                    + self._embed_group(inputs[middle:], check_cancelled))
         try:
             data = result["data"]
             if len(data) != len(inputs):
@@ -410,8 +482,10 @@ class LlamaCppEmbeddingModel(EmbeddingModelPort):
             output = [by_index[index] for index in range(len(inputs))]
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             self._ready = False
-            raise EmbeddingEndpointError("Invalid GGUF embedding response") from exc
-        self._calls += len(inputs)
+            raise EmbeddingEndpointError("Invalid GGUF embedding response",
+                                         reason="invalid-response", retryable=False) from exc
+        with self._calls_lock:
+            self._calls += len(inputs)
         return output
 
     def embed_request(self, request):

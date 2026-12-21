@@ -63,14 +63,15 @@ def build_pdf_parser(db, config):
     )
 
 
-def worker_entry(task, sender):
-    """One source per child bounds vendor lifetime and allows reliable termination."""
+def _run_task(task, state):
+    """Run one source into its own spool, reusing verified child-local parser state."""
     config, source = task['config'], task['source']
     threads = str(config['threads'])
     for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
                 'NUMEXPR_NUM_THREADS', 'PI_PARSE_WORKERS', 'PI_INDEX_WORKERS'):
         os.environ[key] = threads
-    db = spool = None
+    spool = None
+    db = state.get("db")
     try:
         from pi_platform.adapters.ingest.local_pipeline_driver import (
             LocalPipelineDriver, _default_parser_registry, _default_chunker_registry,
@@ -80,32 +81,36 @@ def worker_entry(task, sender):
         # WAL transition and schema construction need stronger exclusion than a
         # busy timeout. Once initialized, independent workers keep their own
         # connections and never reset journal mode during another writer's job.
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                with exclusive_indexer(Path(config['documents_db_path']).parent / 'pdf-worker-init'):
-                    db = sqlite3.connect(config['documents_db_path'], timeout=30)
-                    db.row_factory = sqlite3.Row
-                    db.execute('PRAGMA busy_timeout=30000')
-                    mode = db.execute('PRAGMA journal_mode').fetchone()[0].lower()
-                    if mode != 'wal' and db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
-                        raise RuntimeError('PDF worker requires SQLite WAL support')
-                    db.execute('PRAGMA synchronous=FULL')
-                    factory = build_pdf_parser
-                    if config.get('test_parser_factory'):
-                        module, name = config['test_parser_factory'].split(':', 1)
-                        factory = getattr(importlib.import_module(module), name)
-                    parser = factory(db, config)
-                    db.commit()
-                break
-            except (IndexingStateError, sqlite3.OperationalError) as exc:
-                if db is not None:
-                    db.close()
-                    db = None
-                busy = isinstance(exc, IndexingStateError) or 'locked' in str(exc).lower() or 'busy' in str(exc).lower()
-                if not busy or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
+        if db is not None:
+            parser = state["parser"]
+        else:
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    with exclusive_indexer(Path(config['documents_db_path']).parent / 'pdf-worker-init'):
+                        db = sqlite3.connect(config['documents_db_path'], timeout=30)
+                        db.row_factory = sqlite3.Row
+                        db.execute('PRAGMA busy_timeout=30000')
+                        mode = db.execute('PRAGMA journal_mode').fetchone()[0].lower()
+                        if mode != 'wal' and db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
+                            raise RuntimeError('PDF worker requires SQLite WAL support')
+                        db.execute('PRAGMA synchronous=FULL')
+                        factory = build_pdf_parser
+                        if config.get('test_parser_factory'):
+                            module, name = config['test_parser_factory'].split(':', 1)
+                            factory = getattr(importlib.import_module(module), name)
+                        parser = factory(db, config)
+                        db.commit()
+                    state.update(db=db, parser=parser)
+                    break
+                except (IndexingStateError, sqlite3.OperationalError) as exc:
+                    if db is not None:
+                        db.close()
+                        db = None
+                    busy = isinstance(exc, IndexingStateError) or 'locked' in str(exc).lower() or 'busy' in str(exc).lower()
+                    if not busy or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
         parsers, chunkers = _default_parser_registry(), _default_chunker_registry()
         parsers.register(parser)
         chunkers.register(PdfStructuralChunker())
@@ -129,7 +134,7 @@ def worker_entry(task, sender):
     finally:
         if spool is not None:
             spool.close()
-        if db is not None:
+        if db is not None and state.get("db") is not db:
             db.close()
     if result['report'].ok:
         digest = hashlib.sha256()
@@ -137,7 +142,25 @@ def worker_entry(task, sender):
             for block in iter(lambda: handle.read(1024 * 1024), b''):
                 digest.update(block)
         result['spool_sha256'] = digest.hexdigest()
+    return result
+
+
+def worker_entry(task, connection, max_sources=1):
+    """Keep the per-source spool and bound optional converter reuse."""
+    state = {}
     try:
-        sender.send(result)
+        for index in range(max_sources):
+            result = _run_task(task, state)
+            try:
+                connection.send(result)
+                if not result["report"].ok or index + 1 == max_sources:
+                    break
+                task = connection.recv()
+            except (EOFError, OSError):
+                break
+            if task is None:
+                break
     finally:
-        sender.close()
+        if state.get("db") is not None:
+            state["db"].close()
+        connection.close()

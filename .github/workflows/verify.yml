@@ -75,12 +75,11 @@ jobs:
           node-version: "22"
       - run: python -m pip install -r requirements-dev.txt
       - run: npm install --global @fission-ai/openspec@1.12.0
-      - run: python -m venv tmp/local/project-context/venv
-      - run: tmp/local/project-context/venv/bin/python -m pip install -e tools/mcp/project-context-mcp
-      - run: cp .env.example .env
-      - run: python scripts/bootstrap_env.py
-      - run: docker compose --env-file .env -f infra/compose.yaml --profile '*' config -q
-      - run: python harness.py check-delegated
+      - run: openspec schema validate production-sdd
+      - run: openspec validate --all --strict
+      - run: python -m pi_platform.cli.production_capability_gate --inventory-only
+      - run: python -m unittest discover -s tests -t . -v
+      - run: python scripts/artifact_manifest.py verify
 
 
   full-windows:
@@ -100,9 +99,6 @@ jobs:
           node-version: "22"
       - run: python -m pip install -r requirements-dev.txt
       - run: npm install --global @fission-ai/openspec@1.12.0
-      - run: python harness.py mcp-install
-      - run: Copy-Item .env.example .env
-      - run: python scripts/bootstrap_env.py
       - name: Ensure GNU Make for native Windows command verification
         shell: pwsh
         run: |
@@ -120,4 +116,8 @@ jobs:
         run: python -m unittest tests.test_portable_deployment.DeploymentHelpTests.test_windows_make_surface
         env:
           PI_TEST_POWERSHELL: pwsh.exe
-      - run: python harness.py check-delegated
+      - run: openspec schema validate production-sdd
+      - run: openspec validate --all --strict
+      - run: python -m pi_platform.cli.production_capability_gate --inventory-only
+      - run: python -m unittest discover -s tests -t . -v
+      - run: python scripts/artifact_manifest.py verify

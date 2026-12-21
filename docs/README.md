@@ -1,8 +1,10 @@
 # Documentation map
 
-[Project home](../README.md) · [Wiki index](../.ai/wiki/INDEX.md) · [Structure and ownership](PROJECT_STRUCTURE.md)
+[Project home](../README.md) · [Product Wiki](../.ai/wiki/INDEX.md) · [OpenSpec](../openspec/CURRENT.md)
 
 ## Setup and daily work
+
+- [Product MCP skills and workflows](USER_GUIDE.md#mcp-for-coding-assistants) cover Wiki maintenance, project research, and skill improvement.
 
 - [Embedding throughput and local UI administration](EMBEDDING_PERFORMANCE_AND_LOCAL_UI_ADMIN_DESIGN.md) — design, implementation, measurements and hardware acceptance.
 
@@ -22,46 +24,20 @@
 
 - [Container search repair](CONTAINER_SEARCH_REPAIR.md): UI behavior, local document inbox and trade-analyzer upgrade.
 
-- [Quick start](QUICKSTART.md): initialize, install MCP, and validate.
 - [Production reconciliation status](PRODUCTION_RECONCILIATION_STATUS.md): executed acceptance evidence and remaining release limits.
 - [Managed fast workspace](FAST_WORKSPACE.md): optional local volumes, source exclusions, backup and recovery; platform acceptance limits.
 - [Production install](PRODUCTION_INSTALL.md): locked semantic dependencies and production/core container targets.
 - [Production license review](PRODUCTION_LICENSE_REVIEW.md): accepted exact closure, retained obligations and wheel-license evidence.
-- [Harness commands and MCP lifecycle](HARNESS_COMMANDS.md): setup, Wiki init
-  and manual MCP start/stop.
-- [Configuration](CONFIGURATION.md): supported settings and client generation.
-- [OpenCode compatibility](OPENCODE_COMPATIBILITY.md): selecting a configuration generation.
+- [Licenses and attribution](THIRD_PARTY_LICENSES.md) for ProjectExpert, the MCP skills, and bundled dependencies.
 - [Engineering conventions](conventions/README.md): task-specific design, implementation, testing, and review defaults.
 - [Accepted project state ("actual is")](../openspec/CURRENT.md): all current capability requirements.
 - [OpenSpec workflow](../openspec/README.md): artifact dependencies and adoption.
-- [Skills](SKILLS.md): routing and reusable procedures.
-- [Security](SECURITY.md): credentials and project boundaries.
-- [Troubleshooting](TROUBLESHOOTING.md): configuration and service diagnostics.
-
-## Optional infrastructure
-
-These services are disabled by default in `.env`. Enable only what this project
-needs, then run `make runtime` to regenerate client configs.
-
-- [Web stack](WEB_STACK.md): SearXNG, Crawl4AI, and Playwright.
-- [Hermes native setup](HERMES_NATIVE_SETUP.md): client transports and deployment.
-- [Hermes remote instructions](HERMES_REMOTE_AGENT_INSTRUCTION.md): worker operating contract.
 
 ## Reference
 
 - [Portable deployment architecture](../.ai/wiki/architecture/portable-deployment.md).
 - [ADR 0029: Model runtimes and OCI kit](../.ai/wiki/adr/0029-portable-model-runtime-and-oci-kit.md).
 
-- [Project structure](PROJECT_STRUCTURE.md): ownership and dependencies of every file family.
-- [Third-party skills](THIRD_PARTY_SKILLS.md) and [licenses](../third_party/licenses/skills).
-- [Harness framework adoption](../.ai/wiki/project/harness-framework-adoption.md): which framework files are imported and which are excluded.
-
-## Phase handoffs
-
-- [Phase 2 problem statement and resolution](handoff/phase-2-problem-statement.md)
-- [Phase 3 follow-up prompt](handoff/phase-3-prompt.md)
-
-- [Phase 6 implementation prompt and readiness](handoff/phase-6-implementation-prompt.md)
 
 - [Python dependency and library analysis](PYTHON_DEPENDENCY_ANALYSIS.md)
 - [Runtime and Python review evidence](RUNTIME_PYTHON_REVIEW.md)
